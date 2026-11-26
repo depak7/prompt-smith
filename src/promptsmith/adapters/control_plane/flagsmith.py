@@ -2,7 +2,8 @@
 
 A prompt flag is a Flagsmith MULTIVARIATE feature whose values are variant JSON
 payloads. Flagsmith's model: the environment value is the "control" variant and
-gets whatever traffic the other (multivariate) options don't.
+gets whatever traffic the other (multivariate) options don't. A cohort override is
+a segment (trait ``cohort`` equals the cohort name) with its own feature value.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ class FlagsmithControlPlane:
     ):
         self._project = project_id
         self._env = environment_key
+        self._env_id: int | None = None
         self._http = httpx.AsyncClient(
             base_url=api_url.rstrip("/"),
             headers={"Authorization": f"Api-Key {admin_api_key}"},
@@ -51,7 +53,27 @@ class FlagsmithControlPlane:
 
     async def _env_state(self, feature_id: int) -> dict:
         page = await self._call("GET", f"/environments/{self._env}/featurestates/", params={"feature": feature_id})
-        return page["results"][0]
+        # the environment default, not a segment or identity override
+        return next(s for s in page["results"] if s.get("feature_segment") is None and s.get("identity") is None)
+
+    async def _environment_id(self) -> int:
+        if self._env_id is None:
+            self._env_id = (await self._call("GET", f"/environments/{self._env}/"))["id"]
+        return self._env_id
+
+    async def _segment_id(self, cohort: str, *, create: bool) -> int | None:
+        name = f"ps_cohort_{cohort}"
+        page = await self._call("GET", f"/projects/{self._project}/segments/", params={"page_size": 100, "q": name})
+        if found := next((s["id"] for s in page["results"] if s["name"] == name), None):
+            return found
+        if not create:
+            return None
+        rule = {"property": "cohort", "operator": "EQUAL", "value": cohort}
+        segment = await self._call("POST", f"/projects/{self._project}/segments/", json={
+            "name": name, "project": self._project,
+            "rules": [{"type": "ALL", "conditions": [], "rules": [{"type": "ANY", "conditions": [rule]}]}],
+        })
+        return segment["id"]
 
     async def _options(self, feature_id: int) -> list[dict]:
         page = await self._call(
@@ -134,6 +156,29 @@ class FlagsmithControlPlane:
         if control in weights and not math.isclose(100 - sum(allocations.values()), weights[control], abs_tol=0.01):
             raise ValueError("weights must sum to 100")
         await self._put_env_state(feature["id"], state, state["feature_state_value"], allocations)
+
+    async def set_cohort_override(self, flag_key: str, cohort: str, variant: PromptVariant | None) -> None:
+        feature = await self._feature(flag_key)
+        if feature is None:
+            raise LookupError(f"flag {flag_key!r} does not exist in Flagsmith")
+        segment = await self._segment_id(cohort, create=variant is not None)
+        if segment is None:
+            return
+        env_id = await self._environment_id()
+        page = await self._call("GET", "/features/feature-segments/", params={"feature": feature["id"], "environment": env_id})
+        # Replace rather than edit: delete any existing override, then recreate it.
+        for existing in (f for f in page["results"] if f["segment"] == segment):
+            await self._call("DELETE", f"/features/feature-segments/{existing['id']}/")
+        if variant is None:
+            return
+        override = await self._call("POST", "/features/feature-segments/", json={
+            "feature": feature["id"], "segment": segment, "environment": env_id,
+        })
+        await self._call("POST", "/features/featurestates/", json={
+            "feature": feature["id"], "environment": env_id, "feature_segment": override["id"], "enabled": True,
+            "feature_state_value": {"type": "unicode", "string_value": json.dumps(variant.to_payload())},
+            "multivariate_feature_state_values": [],  # no split inside the cohort: everyone gets this variant
+        })
 
     async def aclose(self) -> None:
         await self._http.aclose()

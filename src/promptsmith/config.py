@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     judge_api_key: str | None = None
     eval_workers: int = 4
 
+    # Rollout governance (needs database_url and control_plane): how often to check
+    # active rollouts for rollback / promotion.
+    governor_tick_s: float = 15
+
     # If set, callers must send one of these as Bearer token; it is never forwarded upstream.
     api_keys: list[str] = []
 

@@ -12,6 +12,7 @@ from promptsmith.adapters.recorders.log import LogRecorder
 from promptsmith.adapters.signals.http_headers import HeaderSignals
 from promptsmith.config import Settings
 from promptsmith.core.evaluation import CallEvaluator
+from promptsmith.core.governance import Governor
 from promptsmith.core.judge import LLMJudge
 from promptsmith.core.models import CallContext, FlagResult, PromptVariant
 from promptsmith.core.pinning import PinningResolver
@@ -48,14 +49,19 @@ class Container:
     store: PostgresStore | None = None  # None without database_url
     call_evaluator: CallEvaluator | None = None
     judge_llm: LLMClient | None = None
+    governor: Governor | None = None  # needs both store and registry
 
     async def start(self) -> None:
         if self.store:
             await self.store.start(self.settings.call_idle_timeout_s)
         if self.call_evaluator:
             self.call_evaluator.start()
+        if self.governor:
+            self.governor.start()
 
     async def aclose(self) -> None:
+        if self.governor:
+            self.governor.stop()
         if self.call_evaluator:
             self.call_evaluator.stop()
         if self.store:
@@ -127,7 +133,11 @@ def build_container(
             judge = LLMJudge(judge_llm, settings.judge_model)
         call_evaluator = CallEvaluator(store, judge, workers=settings.eval_workers)
 
+    registry = registry or build_registry(settings)
+    governor = None
+    if store is not None and registry is not None:
+        governor = Governor(store, registry.control_plane, refresh=evaluator.refresh, tick_s=settings.governor_tick_s)
+
     return Container(
-        settings, evaluator, llm, HeaderSignals(), pipeline, registry or build_registry(settings), store,
-        call_evaluator, judge_llm,
+        settings, evaluator, llm, HeaderSignals(), pipeline, registry, store, call_evaluator, judge_llm, governor,
     )

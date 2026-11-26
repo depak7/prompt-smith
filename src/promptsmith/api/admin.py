@@ -5,9 +5,15 @@ Prompt registry (reads/writes go straight to the flag system):
     PUT  /admin/flags/{flag_key}/versions/{version}   create or overwrite a version
     PUT  /admin/flags/{flag_key}/weights              {"v1": 70, "v2": 30}
 Evaluation (Postgres):
-    GET  /admin/flags/{flag_key}/eval-config          thresholds, judge criteria, judge sample %
+    GET  /admin/flags/{flag_key}/eval-config          thresholds, judge criteria, judge sample %, rollout policy
     PUT  /admin/flags/{flag_key}/eval-config
     GET  /admin/calls/{call_id}                       one call with its metrics and verdict
+Rollouts (Postgres + flag system):
+    POST /admin/flags/{flag_key}/rollouts             {"version": "v2"}: start at the first cohort
+    GET  /admin/flags/{flag_key}/rollouts             recent rollouts with their audit trail
+    GET  /admin/promotions?status=pending             promotion requests waiting for sign-off
+    POST /admin/promotions/{id}/approve               {"general_percent": 25} when going general
+    POST /admin/promotions/{id}/reject
 """
 
 from __future__ import annotations
@@ -15,12 +21,14 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
+from dataclasses import asdict
 from typing import TYPE_CHECKING, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
 from promptsmith.core.evaluation import RULE_METRICS
+from promptsmith.core.governance import Governor, GovernanceError
 from promptsmith.core.models import PromptVariant
 from promptsmith.core.registry import PromptRegistry, RegistryError
 
@@ -57,10 +65,28 @@ class ThresholdBody(BaseModel):
         return metric
 
 
+class RolloutPolicyBody(BaseModel):
+    stages: list[str] = ["internal", "beta_users"]  # cohorts, in order, before general traffic
+    rollback_min_calls: int = Field(default=20, ge=1)
+    rollback_pass_rate: float = Field(default=0.80, ge=0, le=1)
+    promote_min_calls: int = Field(default=50, ge=1)
+    promote_pass_rate: float = Field(default=0.95, ge=0, le=1)
+
+    @field_validator("stages")
+    @classmethod
+    def _cohorts(cls, stages: list[str]) -> list[str]:
+        if not stages or len(set(stages)) != len(stages) or "general" in stages:
+            raise ValueError("stages must be one or more unique cohort names (not 'general')")
+        if any(not s or not s.replace("_", "").isalnum() for s in stages):
+            raise ValueError("cohort names may contain letters, digits and underscores only")
+        return stages
+
+
 class EvalConfigBody(BaseModel):
     judge_sample_percent: float = Field(default=100, ge=0, le=100)
     criteria: list[CriterionBody] = []
     thresholds: list[ThresholdBody] = []
+    rollout: RolloutPolicyBody = RolloutPolicyBody()
 
     @field_validator("criteria")
     @classmethod
@@ -68,6 +94,14 @@ class EvalConfigBody(BaseModel):
         if len({c.key for c in criteria}) != len(criteria):
             raise ValueError("criterion keys must be unique")
         return criteria
+
+
+class StartRolloutBody(BaseModel):
+    version: str
+
+
+class ApproveBody(BaseModel):
+    general_percent: float | None = Field(default=None, gt=0, le=100)
 
 
 # ------------------------------------------------------------------ helpers
@@ -96,10 +130,16 @@ def _store(container: Container) -> PostgresStore:
     return container.store
 
 
+def _governor(container: Container) -> Governor:
+    if container.governor is None:
+        raise HTTPException(404, "rollouts need both PROMPTSMITH_DATABASE_URL and PROMPTSMITH_CONTROL_PLANE")
+    return container.governor
+
+
 async def _run(call):
     try:
         return await call
-    except RegistryError as exc:
+    except (RegistryError, GovernanceError) as exc:
         raise HTTPException(400, str(exc)) from exc
     except (RuntimeError, LookupError) as exc:  # flag system rejected or unreachable
         log.exception("control plane call failed")
@@ -140,11 +180,13 @@ async def set_weights(flag_key: str, weights: dict[str, float], container: Conta
 
 @router.get("/admin/flags/{flag_key}/eval-config")
 async def get_eval_config(flag_key: str, container: Container = Depends(_admin)) -> dict:
-    config = await _store(container).get_eval_config(flag_key)
+    store = _store(container)
+    config, policy = await store.get_eval_config(flag_key), await store.get_policy(flag_key)
     return EvalConfigBody(
         judge_sample_percent=config.judge_sample_percent,
         criteria=[CriterionBody(key=c.key, question=c.question) for c in config.criteria],
         thresholds=[ThresholdBody(metric=t.metric, op=t.op, value=t.value) for t in config.thresholds],
+        rollout=RolloutPolicyBody(**{**asdict(policy), "stages": list(policy.stages)}),
     ).model_dump()
 
 
@@ -162,3 +204,36 @@ async def get_call(call_id: str, container: Container = Depends(_admin)) -> dict
     if call is None:
         raise HTTPException(404, f"unknown call {call_id!r}")
     return call
+
+
+# ----------------------------------------------------------------- rollouts
+
+
+@router.post("/admin/flags/{flag_key}/rollouts")
+async def start_rollout(flag_key: str, body: StartRolloutBody, container: Container = Depends(_admin)) -> dict:
+    rollout = await _run(_governor(container).start_rollout(flag_key, body.version))
+    return {"id": rollout.id, "version": rollout.version, "baseline": rollout.baseline, "stage": rollout.stage}
+
+
+@router.get("/admin/flags/{flag_key}/rollouts")
+async def list_rollouts(flag_key: str, container: Container = Depends(_admin)) -> list[dict]:
+    return await _store(container).list_rollouts(flag_key)
+
+
+@router.get("/admin/promotions")
+async def list_promotions(
+    status: Literal["pending", "approved", "rejected", "expired"] = "pending", container: Container = Depends(_admin)
+) -> list[dict]:
+    return await _store(container).list_requests(status)
+
+
+@router.post("/admin/promotions/{request_id}/approve")
+async def approve_promotion(request_id: int, body: ApproveBody | None = None, container: Container = Depends(_admin)) -> dict:
+    rollout = await _run(_governor(container).approve(request_id, body.general_percent if body else None))
+    return {"id": rollout.id, "stage": rollout.stage, "general_percent": rollout.general_percent, "status": rollout.status}
+
+
+@router.post("/admin/promotions/{request_id}/reject")
+async def reject_promotion(request_id: int, container: Container = Depends(_admin)) -> dict:
+    await _run(_governor(container).reject(request_id))
+    return {"id": request_id, "status": "rejected"}

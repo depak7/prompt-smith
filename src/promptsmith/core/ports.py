@@ -136,5 +136,10 @@ class RolloutControlPlane(Protocol):
         """``weights`` maps every variant version to a percentage; they sum to 100."""
         ...
 
+    async def set_cohort_override(self, flag_key: str, cohort: str, variant: PromptVariant | None) -> None:
+        """Serve ``variant`` to every call whose cohort is ``cohort``, ignoring weights.
+        ``None`` removes the override."""
+        ...
+
     async def aclose(self) -> None: ...
 

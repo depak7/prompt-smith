@@ -1,4 +1,4 @@
-"""Postgres-backed CallStore + TurnRecorder + EvalStore (asyncpg).
+"""Postgres-backed CallStore + TurnRecorder + EvalStore + RolloutStore (asyncpg).
 
 - ``pin``: one upsert per call on its first turn (later turns hit the in-process cache).
 - ``record``: never blocks the call; turns are queued and written in batches.
@@ -8,14 +8,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from importlib.resources import files
 
 import asyncpg
 
 from promptsmith.core.evaluation import Criterion, EndedCall, EvalConfig, Evaluation, Threshold, TurnData
+from promptsmith.core.governance import PromotionRequest, Rollout, RolloutPolicy
 from promptsmith.core.models import CallContext, PromptVariant, TurnRecord
 
 log = logging.getLogger(__name__)
@@ -245,6 +248,129 @@ class PostgresStore:
             "SELECT name, value, passed, detail FROM call_metrics WHERE call_id = $1 ORDER BY name", call_id
         )
         return {**dict(call), "metrics": [dict(m) for m in metrics]}
+
+    # ---------------------------------------------------------- RolloutStore
+
+    @contextlib.asynccontextmanager
+    async def flag_lock(self, flag_key: str) -> AsyncIterator[None]:
+        async with self._pool.acquire() as conn:
+            await conn.execute("SELECT pg_advisory_lock(hashtext('promptsmith:flag:' || $1))", flag_key)
+            try:
+                yield
+            finally:
+                await conn.execute("SELECT pg_advisory_unlock(hashtext('promptsmith:flag:' || $1))", flag_key)
+
+    async def get_policy(self, flag_key: str) -> RolloutPolicy:
+        raw = await self._pool.fetchval("SELECT config->'rollout' FROM eval_configs WHERE flag_key = $1", flag_key)
+        return RolloutPolicy(**json.loads(raw)) if raw else RolloutPolicy()
+
+    @staticmethod
+    def _rollout(row) -> Rollout:
+        return Rollout(row["id"], row["flag_key"], row["version"], row["baseline"], tuple(row["stages"]), row["stage"],
+                       row["general_percent"], row["status"], row["started_at"], row["stage_started_at"])
+
+    @staticmethod
+    def _request(row) -> PromotionRequest:
+        return PromotionRequest(row["id"], row["rollout_id"], row["flag_key"], row["version"], row["from_stage"],
+                                row["to_stage"], row["pass_rate"], row["calls"], row["status"], row["created_at"])
+
+    async def active_rollouts(self) -> list[Rollout]:
+        return [self._rollout(r) for r in await self._pool.fetch("SELECT * FROM rollouts WHERE status = 'active'")]
+
+    async def get_rollout(self, rollout_id: int) -> Rollout | None:
+        row = await self._pool.fetchrow("SELECT * FROM rollouts WHERE id = $1", rollout_id)
+        return self._rollout(row) if row else None
+
+    async def active_rollout(self, flag_key: str) -> Rollout | None:
+        row = await self._pool.fetchrow("SELECT * FROM rollouts WHERE flag_key = $1 AND status = 'active'", flag_key)
+        return self._rollout(row) if row else None
+
+    async def create_rollout(self, flag_key: str, version: str, baseline: str, stages: Sequence[str]) -> Rollout:
+        row = await self._pool.fetchrow(
+            """
+            INSERT INTO rollouts (flag_key, version, baseline, stages, stage, status)
+            VALUES ($1, $2, $3, $4, $5, 'active') RETURNING *
+            """,
+            flag_key, version, baseline, list(stages), stages[0],
+        )
+        return self._rollout(row)
+
+    async def update_rollout(self, rollout: Rollout, *, reset_stage_clock: bool = False) -> Rollout:
+        row = await self._pool.fetchrow(
+            """
+            UPDATE rollouts SET stage = $2, general_percent = $3, status = $4, updated_at = now(),
+                stage_started_at = CASE WHEN $5 THEN now() ELSE stage_started_at END
+            WHERE id = $1 RETURNING *
+            """,
+            rollout.id, rollout.stage, rollout.general_percent, rollout.status, reset_stage_clock,
+        )
+        return self._rollout(row)
+
+    async def recent_results(self, flag_key: str, version: str, since: datetime, limit: int) -> list[bool]:
+        rows = await self._pool.fetch(
+            """
+            SELECT passed FROM calls
+            WHERE flag_key = $1 AND variant->>'version' = $2 AND evaluated_at IS NOT NULL AND started_at >= $3
+            ORDER BY evaluated_at DESC LIMIT $4
+            """,
+            flag_key, version, since, limit,
+        )
+        return [r["passed"] for r in rows]
+
+    async def pending_request(self, rollout_id: int) -> PromotionRequest | None:
+        row = await self._pool.fetchrow(
+            "SELECT * FROM promotion_requests WHERE rollout_id = $1 AND status = 'pending'", rollout_id
+        )
+        return self._request(row) if row else None
+
+    async def get_request(self, request_id: int) -> PromotionRequest | None:
+        row = await self._pool.fetchrow("SELECT * FROM promotion_requests WHERE id = $1", request_id)
+        return self._request(row) if row else None
+
+    async def create_request(self, rollout: Rollout, to_stage: str, pass_rate: float, calls: int) -> PromotionRequest:
+        row = await self._pool.fetchrow(
+            """
+            INSERT INTO promotion_requests (rollout_id, flag_key, version, from_stage, to_stage, pass_rate, calls, status)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending') RETURNING *
+            """,
+            rollout.id, rollout.flag_key, rollout.version, rollout.stage, to_stage, pass_rate, calls,
+        )
+        return self._request(row)
+
+    async def set_request_status(self, request_id: int, status: str) -> None:
+        await self._pool.execute(
+            "UPDATE promotion_requests SET status = $2, decided_at = now() WHERE id = $1", request_id, status
+        )
+
+    async def add_event(self, rollout: Rollout, event: str, detail: dict) -> None:
+        await self._pool.execute(
+            "INSERT INTO rollout_events (rollout_id, flag_key, version, event, detail) VALUES ($1, $2, $3, $4, $5::jsonb)",
+            rollout.id, rollout.flag_key, rollout.version, event, json.dumps(detail),
+        )
+
+    async def list_rollouts(self, flag_key: str) -> list[dict]:
+        rollouts = await self._pool.fetch("SELECT * FROM rollouts WHERE flag_key = $1 ORDER BY id DESC LIMIT 20", flag_key)
+        events = await self._pool.fetch(
+            """
+            SELECT rollout_id, event, detail, created_at FROM rollout_events
+            WHERE rollout_id = ANY($1) ORDER BY id
+            """,
+            [r["id"] for r in rollouts],
+        )
+        out = []
+        for r in rollouts:
+            item = {k: r[k] for k in ("id", "version", "baseline", "stages", "stage", "general_percent", "status",
+                                      "started_at", "stage_started_at")}
+            item["events"] = [{"event": e["event"], "detail": json.loads(e["detail"]), "at": e["created_at"]}
+                              for e in events if e["rollout_id"] == r["id"]]
+            out.append(item)
+        return out
+
+    async def list_requests(self, status: str) -> list[dict]:
+        rows = await self._pool.fetch(
+            "SELECT * FROM promotion_requests WHERE status = $1 ORDER BY id DESC LIMIT 100", status
+        )
+        return [dict(r) for r in rows]
 
     async def _sweep_loop(self, idle_timeout_s: float, every_s: float) -> None:
         while True:

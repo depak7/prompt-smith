@@ -54,3 +54,35 @@ async def test_full_lifecycle(registry):
     states = {s.variant.version: s for s in await reg.list(flag)}
     assert as_map(states.values()) == {"v1": ("one, edited", 20.0), "v2": ("two, edited", 50.0), "v3": ("three", 30.0)}
     assert states["v2"].variant.max_tokens is None  # overwrite replaces the whole version
+
+
+async def test_cohort_override_changes_what_the_cohort_is_served(registry):
+    import collections
+
+    from promptsmith.adapters.flags.flagsmith import flagsmith_evaluator
+    from promptsmith.core.models import CallContext
+
+    reg, flag = registry
+    await reg.save_version(flag, PromptVariant("base", system_prompt="base"))
+    candidate = PromptVariant("cand", system_prompt="candidate")
+    await reg.save_version(flag, candidate)
+    cp = reg.control_plane
+    await cp.set_cohort_override(flag, "internal", candidate)
+    await cp.set_cohort_override(flag, "internal", candidate)  # idempotent
+    await cp.set_cohort_override(flag, "beta_users", candidate)
+    ev = flagsmith_evaluator(environment_key=os.environ["PROMPTSMITH_FLAGSMITH_ENVIRONMENT_KEY"],
+                             api_url="http://localhost:8000/api/v1/", fallback_flags={})
+    try:
+        def served(cohort):
+            return collections.Counter(ev.evaluate(flag, CallContext(call_id=f"c{i}", cohort=cohort), {}).value["version"]
+                                       for i in range(50))
+        assert served("internal") == {"cand": 50} and served("beta_users") == {"cand": 50}
+        assert served(None) == {"base": 50}
+        assert as_map(await reg.list(flag)) == {"base": ("base", 100.0), "cand": ("candidate", 0.0)}  # weights untouched
+        await cp.set_cohort_override(flag, "internal", None)
+        await cp.set_cohort_override(flag, "never_created", None)  # removing a missing override is a no-op
+        ev.refresh()
+        assert served("internal") == {"base": 50} and served("beta_users") == {"cand": 50}
+        await cp.set_cohort_override(flag, "beta_users", None)
+    finally:
+        ev.close()

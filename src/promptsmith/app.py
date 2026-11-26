@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from importlib.resources import files
 
 from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 
 from promptsmith import __version__
 from promptsmith.api.admin import router as admin_router
@@ -32,6 +34,13 @@ def create_app(container: Container | None = None) -> FastAPI:
     app.state.container = container  # injected containers skip lifespan construction (tests)
     app.include_router(openai_router)
     app.include_router(admin_router)
+
+    dashboard = files("promptsmith.ui").joinpath("index.html").read_text()
+
+    @app.get("/ui", response_class=HTMLResponse, include_in_schema=False)
+    async def ui() -> str:
+        # Static page; everything it shows comes from the admin API with the admin key.
+        return dashboard
 
     @app.get("/healthz")
     async def healthz() -> dict:

@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PromptSmith</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e4e3de;
+    --accent: #2f5bd3; --ok: #1f7a4d; --bad: #b3261e; --warn: #9a6200; --chip: #efeee9;
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --muted: #9c9b95; --line: #33322f;
+            --accent: #7c9cff; --ok: #5fc792; --bad: #ff8a80; --warn: #e0b050; --chip: #2a2a27; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 20px;
+           background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 16px; margin: 0 12px 0 0; letter-spacing: .2px; }
+  header label { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  nav { display: flex; gap: 4px; padding: 0 20px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }
+  nav button { border: 0; background: none; color: var(--muted); padding: 10px 12px; white-space: nowrap; border-bottom: 2px solid transparent; border-radius: 0; }
+  nav button.active { color: var(--ink); border-bottom-color: var(--accent); }
+  main { padding: 20px; max-width: 1200px; margin: 0 auto; }
+  section.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  section.panel h2 { font-size: 14px; margin: 0 0 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  input, select, textarea, button { font: inherit; color: inherit; }
+  input, select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  textarea { width: 100%; min-height: 110px; font-family: var(--mono); font-size: 13px; }
+  button { background: var(--chip); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .table-wrap { overflow-x: auto; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); } .muted { color: var(--muted); }
+  .chip { display: inline-block; background: var(--chip); border-radius: 999px; padding: 1px 8px; font-size: 12px; }
+  .mono { font-family: var(--mono); font-size: 12.5px; }
+  .prompt { white-space: pre-wrap; max-height: 4.5em; overflow: hidden; }
+  .events { list-style: none; padding: 0; margin: 8px 0 0; }
+  .events li { padding: 4px 0; border-left: 2px solid var(--line); padding-left: 10px; margin-left: 4px; }
+  .notice { padding: 10px 12px; border-radius: 6px; background: var(--chip); margin-bottom: 12px; }
+  .notice.error { color: var(--bad); }
+  .turn { padding: 6px 0; border-bottom: 1px dashed var(--line); }
+  .hidden { display: none; }
+  @media (max-width: 640px) { main { padding: 12px; } header { padding: 10px 12px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>PromptSmith</h1>
+  <label>Admin key <input id="key" type="password" size="18" autocomplete="off"></label>
+  <label>Flag <input id="flag" list="flags" size="16" value="ps_prompt"><datalist id="flags"></datalist></label>
+  <label>Window <select id="hours"><option value="1">1 h</option><option value="24" selected>24 h</option><option value="168">7 d</option></select></label>
+  <button class="primary" id="load">Load</button>
+</header>
+<nav id="tabs">
+  <button data-tab="overview" class="active">Overview</button>
+  <button data-tab="prompts">Prompts &amp; weights</button>
+  <button data-tab="evaluation">Evaluation</button>
+  <button data-tab="rollouts">Rollouts</button>
+  <button data-tab="calls">Calls</button>
+</nav>
+<main>
+  <div id="message"></div>
+
+  <div data-view="overview">
+    <section class="panel"><h2>Waiting for approval</h2><div id="pending"></div></section>
+    <section class="panel"><h2>Variants</h2><div class="table-wrap" id="variants"></div>
+      <p class="muted">Latency columns average each call's own value. Pass rate counts calls that met every threshold and judge criterion.</p></section>
+  </div>
+
+  <div data-view="prompts" class="hidden">
+    <section class="panel"><h2>Versions</h2><div class="table-wrap" id="versions"></div></section>
+    <section class="panel"><h2>Traffic weights</h2><div id="weights"></div></section>
+    <section class="panel"><h2>Create or overwrite a version</h2>
+      <div class="row"><input id="v-name" placeholder="version, e.g. v4-concise" size="22">
+        <input id="v-model" placeholder="model (optional)" size="18">
+        <input id="v-temp" type="number" step="0.1" min="0" max="2" placeholder="temperature" style="width:110px">
+        <input id="v-max" type="number" min="1" placeholder="max tokens" style="width:110px"></div>
+      <p><textarea id="v-prompt" placeholder="System prompt. {{agent_id}}, {{user_id}}, {{cohort}} are filled in per call."></textarea></p>
+      <button class="primary" id="v-save">Save version</button>
+      <span class="muted">A new version starts at 0% of traffic. Saving an existing name overwrites it.</span>
+    </section>
+  </div>
+
+  <div data-view="evaluation" class="hidden">
+    <section class="panel"><h2>Thresholds <span class="muted">(a breach fails the call)</span></h2>
+      <div id="thresholds"></div><button id="add-threshold">Add threshold</button></section>
+    <section class="panel"><h2>Judge criteria <span class="muted">(Yes/No questions; a No fails the call)</span></h2>
+      <div class="row" style="margin-bottom:8px"><label>Judge <input id="sample" type="number" min="0" max="100" style="width:70px">% of calls</label></div>
+      <div id="criteria"></div><button id="add-criterion">Add criterion</button></section>
+    <section class="panel"><h2>Rollout policy</h2>
+      <div class="row">
+        <label>Cohort stages <input id="stages" size="26" placeholder="internal, beta_users"></label>
+        <label>Roll back below <input id="rb-rate" type="number" step="0.01" min="0" max="1" style="width:70px"> pass rate over last
+          <input id="rb-min" type="number" min="1" style="width:70px"> calls</label>
+        <label>Request promotion at <input id="pr-rate" type="number" step="0.01" min="0" max="1" style="width:70px"> over
+          <input id="pr-min" type="number" min="1" style="width:70px"> calls</label>
+      </div></section>
+    <button class="primary" id="save-eval">Save evaluation settings</button>
+  </div>
+
+  <div data-view="rollouts" class="hidden">
+    <section class="panel"><h2>Start a rollout</h2>
+      <div class="row"><select id="r-version"></select><button class="primary" id="r-start">Start at first cohort</button></div>
+      <p class="muted">The candidate is served to the first cohort only. It moves on when you approve a promotion request, and is rolled back automatically if its pass rate drops.</p></section>
+    <section class="panel"><h2>Rollouts</h2><div id="rollouts"></div></section>
+  </div>
+
+  <div data-view="calls" class="hidden">
+    <section class="panel"><h2>Recent evaluated calls</h2>
+      <div class="row" style="margin-bottom:8px"><label><input type="checkbox" id="failed-only" checked> failed only</label>
+        <input id="call-lookup" placeholder="call id" size="24"><button id="call-open">Open call</button></div>
+      <div class="table-wrap" id="calls"></div></section>
+    <section class="panel hidden" id="call-panel"><h2 id="call-title"></h2><div id="call-detail"></div></section>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const pct = (v) => v == null ? "–" : `${Math.round(v * 100)}%`;
+const num = (v, d = 0) => v == null ? "–" : Number(v).toFixed(d);
+const store = {
+  get(k) { try { return sessionStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { sessionStorage.setItem(k, v); } catch { /* storage unavailable */ } },
+};
+let catalog = {}, versions = [];
+
+function flag() { return encodeURIComponent($("flag").value.trim()); }
+function say(text, error = false) {
+  $("message").innerHTML = text ? `<div class="notice ${error ? "error" : ""}">${esc(text)}</div>` : "";
+}
+async function api(path, options = {}) {
+  const res = await fetch(path, {...options, headers: {"Authorization": `Bearer ${$("key").value}`, "Content-Type": "application/json"}});
+  const body = res.headers.get("content-type")?.includes("json") ? await res.json() : await res.text();
+  if (!res.ok) {
+    const detail = body?.detail;
+    throw new Error(Array.isArray(detail) ? detail.map((d) => `${d.loc?.slice(1).join(".")}: ${d.msg}`).join("; ") : detail || body?.error?.message || res.statusText);
+  }
+  return body;
+}
+async function act(fn, done) {
+  try { say(""); await fn(); await loadAll(); if (done) say(done); } catch (e) { say(e.message, true); }
+}
+
+// ---------------------------------------------------------------- overview
+async function loadOverview() {
+  const [metrics, pending] = await Promise.all([api(`/admin/flags/${flag()}/metrics?hours=${$("hours").value}`), api("/admin/promotions")]);
+  const weights = Object.fromEntries(versions.map((v) => [v.version, v.weight]));
+  const names = [...new Set([...Object.keys(weights), ...Object.keys(metrics)])];
+  const judgeKeys = [...new Set(Object.values(metrics).flatMap((m) => Object.keys(m.metrics).filter((k) => k.startsWith("judge."))))];
+  const m = (v, k, f = "avg", d = 0) => num(metrics[v]?.metrics[k]?.[f], d);
+  $("variants").innerHTML = names.length ? `<table><tr><th>Version</th><th class="num">Weight</th><th class="num">Calls</th>
+    <th class="num">Pass rate</th><th class="num">TTFT p95</th><th class="num">TTFT max</th><th class="num">Interrupted</th>
+    <th class="num">Reply words</th><th class="num">Unspeakable</th>${judgeKeys.map((k) => `<th class="num">${esc(k.slice(6))}</th>`).join("")}</tr>
+    ${names.map((v) => { const r = metrics[v] || {}; const pr = r.pass_rate;
+      return `<tr><td><b>${esc(v)}</b></td><td class="num">${num(weights[v])}%</td><td class="num">${r.calls ?? 0}</td>
+      <td class="num ${pr == null ? "" : pr >= 0.9 ? "ok" : pr >= 0.75 ? "warn" : "bad"}">${pct(pr)}</td>
+      <td class="num">${m(v, "ttft_p95_ms")} ms</td><td class="num">${m(v, "ttft_max_ms")} ms</td>
+      <td class="num">${m(v, "interrupted_turns", "avg", 2)}</td><td class="num">${m(v, "avg_reply_words", "avg", 1)}</td>
+      <td class="num">${m(v, "unspeakable_turns", "avg", 2)}</td>
+      ${judgeKeys.map((k) => `<td class="num">${pct(metrics[v]?.metrics[k]?.pass_rate)}</td>`).join("")}</tr>`; }).join("")}</table>`
+    : `<p class="muted">No calls for this flag in the window.</p>`;
+
+  const mine = pending.filter((p) => p.flag_key === $("flag").value.trim());
+  $("pending").innerHTML = mine.length ? mine.map((p) => `<div class="row" style="margin-bottom:8px">
+      <span><b>${esc(p.version)}</b>: ${esc(p.from_stage)} → <b>${esc(p.to_stage)}</b>
+      <span class="muted">(${pct(p.pass_rate)} pass over ${p.calls} calls)</span></span>
+      ${p.to_stage === "general" ? `<input type="number" min="1" max="100" placeholder="% of general" style="width:120px" id="pct-${p.id}">` : ""}
+      <button class="primary" data-approve="${p.id}">Approve</button><button class="danger" data-reject="${p.id}">Reject</button></div>`).join("")
+    : `<p class="muted">Nothing waiting.</p>`;
+}
+
+// ----------------------------------------------------------------- prompts
+function renderPrompts() {
+  $("versions").innerHTML = versions.length ? `<table><tr><th>Version</th><th>System prompt</th><th>Model</th><th class="num">Temp</th><th class="num">Max tokens</th><th class="num">Weight</th><th></th></tr>
+    ${versions.map((v) => `<tr><td><b>${esc(v.version)}</b></td><td><div class="prompt mono">${esc(v.system_prompt || "(agent's own prompt)")}</div></td>
+      <td>${esc(v.model || "–")}</td><td class="num">${v.temperature ?? "–"}</td><td class="num">${v.max_tokens ?? "–"}</td>
+      <td class="num">${num(v.weight)}%</td><td><button data-edit="${esc(v.version)}">Edit</button></td></tr>`).join("")}</table>`
+    : `<p class="muted">No versions yet. Create one below; the first version of a flag gets 100% of traffic.</p>`;
+  $("weights").innerHTML = versions.length ? `<div class="row">${versions.map((v) => `<label>${esc(v.version)}
+      <input type="number" min="0" max="100" step="1" value="${v.weight}" data-weight="${esc(v.version)}" style="width:80px">%</label>`).join("")}
+      <span id="weight-sum" class="muted"></span><button class="primary" id="save-weights">Save weights</button></div>` : "";
+  $("r-version").innerHTML = versions.map((v) => `<option>${esc(v.version)}</option>`).join("");
+  updateWeightSum();
+}
+function updateWeightSum() {
+  const inputs = [...document.querySelectorAll("[data-weight]")];
+  if (!inputs.length) return;
+  const sum = inputs.reduce((s, i) => s + Number(i.value || 0), 0);
+  $("weight-sum").textContent = `total ${sum}%`;
+  $("weight-sum").className = sum === 100 ? "ok" : "bad";
+}
+
+// -------------------------------------------------------------- evaluation
+function thresholdRow(t = {metric: "ttft_p95_ms", op: ">", value: 1500}) {
+  return `<div class="row" style="margin-bottom:6px" data-threshold>
+    <select>${Object.entries(catalog).map(([k, d]) => `<option value="${esc(k)}" title="${esc(d)}" ${k === t.metric ? "selected" : ""}>${esc(k)}</option>`).join("")}</select>
+    <select>${[">", ">=", "<", "<="].map((o) => `<option ${o === t.op ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>
+    <input type="number" step="any" value="${esc(t.value)}" style="width:110px"><button class="danger" data-remove>Remove</button></div>`;
+}
+function criterionRow(c = {key: "", question: ""}) {
+  return `<div class="row" style="margin-bottom:6px" data-criterion>
+    <input placeholder="key, e.g. resolved" value="${esc(c.key)}" size="16">
+    <input placeholder="Yes/No question for the judge" value="${esc(c.question)}" style="flex:1;min-width:240px">
+    <button class="danger" data-remove>Remove</button></div>`;
+}
+async function loadEvaluation() {
+  const cfg = await api(`/admin/flags/${flag()}/eval-config`);
+  $("thresholds").innerHTML = cfg.thresholds.map(thresholdRow).join("");
+  $("criteria").innerHTML = cfg.criteria.map(criterionRow).join("");
+  $("sample").value = cfg.judge_sample_percent;
+  $("stages").value = cfg.rollout.stages.join(", ");
+  $("rb-rate").value = cfg.rollout.rollback_pass_rate; $("rb-min").value = cfg.rollout.rollback_min_calls;
+  $("pr-rate").value = cfg.rollout.promote_pass_rate; $("pr-min").value = cfg.rollout.promote_min_calls;
+}
+function readEvaluation() {
+  return {
+    judge_sample_percent: Number($("sample").value),
+    thresholds: [...document.querySelectorAll("[data-threshold]")].map((r) => {
+      const [metric, op] = r.querySelectorAll("select"); return {metric: metric.value, op: op.value, value: Number(r.querySelector("input").value)};
+    }),
+    criteria: [...document.querySelectorAll("[data-criterion]")].map((r) => {
+      const [key, question] = r.querySelectorAll("input"); return {key: key.value.trim(), question: question.value.trim()};
+    }),
+    rollout: {
+      stages: $("stages").value.split(",").map((s) => s.trim()).filter(Boolean),
+      rollback_pass_rate: Number($("rb-rate").value), rollback_min_calls: Number($("rb-min").value),
+      promote_pass_rate: Number($("pr-rate").value), promote_min_calls: Number($("pr-min").value),
+    },
+  };
+}
+
+// ---------------------------------------------------------------- rollouts
+async function loadRollouts() {
+  const rollouts = await api(`/admin/flags/${flag()}/rollouts`);
+  $("rollouts").innerHTML = rollouts.length ? rollouts.map((r) => `<div style="margin-bottom:14px">
+      <div><b>${esc(r.version)}</b> <span class="chip ${r.status === "active" ? "" : r.status === "completed" ? "ok" : "bad"}">${esc(r.status)}</span>
+        <span class="muted">stage <b>${esc(r.stage)}</b>${r.stage === "general" ? ` at ${num(r.general_percent)}%` : ""} · baseline ${esc(r.baseline)} · stages ${esc(r.stages.join(" → "))} → general</span></div>
+      <ul class="events">${r.events.map((e) => `<li><span class="muted mono">${esc(new Date(e.at).toLocaleString())}</span> <b>${esc(e.event.replace(/_/g, " "))}</b>
+        <span class="muted mono">${esc(Object.entries(e.detail).map(([k, v]) => `${k}=${v}`).join("  "))}</span></li>`).join("")}</ul></div>`).join("")
+    : `<p class="muted">No rollouts on this flag yet.</p>`;
+}
+
+// ------------------------------------------------------------------- calls
+async function loadCalls() {
+  const calls = await api(`/admin/flags/${flag()}/calls?failed=${$("failed-only").checked}&limit=30`);
+  $("calls").innerHTML = calls.length ? `<table><tr><th>Call</th><th>Variant</th><th>Agent</th><th>Cohort</th><th>Ended</th><th>Result</th></tr>
+    ${calls.map((c) => `<tr><td><a href="#" class="mono" data-call="${esc(c.call_id)}">${esc(c.call_id)}</a></td><td>${esc(c.variant)}</td>
+      <td>${esc(c.agent_id || "–")}</td><td>${esc(c.cohort || "–")}</td><td class="muted">${esc(c.ended_at ? new Date(c.ended_at).toLocaleString() : "")}</td>
+      <td>${c.passed ? `<span class="ok">passed</span>` : `<span class="bad">failed</span> <span class="muted">${esc((c.failures || []).join("; "))}</span>`}</td></tr>`).join("")}</table>`
+    : `<p class="muted">No evaluated calls${$("failed-only").checked ? " failed" : ""} yet.</p>`;
+}
+async function openCall(id) {
+  const c = await api(`/admin/calls/${encodeURIComponent(id)}`);
+  $("call-panel").classList.remove("hidden");
+  $("call-title").textContent = `Call ${c.call_id}`;
+  $("call-detail").innerHTML = `<p>variant <b>${esc(c.variant)}</b> · agent ${esc(c.agent_id || "–")} · cohort ${esc(c.cohort || "–")} ·
+      ended ${esc(c.end_reason || "not yet")} · ${c.evaluated_at ? (c.passed ? `<span class="ok">passed</span>` : `<span class="bad">failed</span>`) : "not evaluated yet"}
+      ${c.judge_error ? `<br><span class="warn">judge error: ${esc(c.judge_error)}</span>` : ""}</p>
+    <h2>Transcript</h2>${c.turns.map((t) => `<div class="turn"><div><span class="muted">Caller:</span> ${esc(t.user_text)}</div>
+      <div><span class="muted">Agent:</span> ${t.status >= 400 ? `<span class="bad">[LLM error ${t.status}]</span>` : esc(t.response_text || "[tool call]")}
+      ${t.error && t.status < 400 ? `<span class="warn">[cut off]</span>` : ""}</div>
+      <div class="muted mono">TTFT ${num(t.ttft_ms)} ms · ${esc(t.variant_version)} (${esc(t.flag_reason)})</div></div>`).join("")}
+    <h2 style="margin-top:14px">Metrics</h2><table><tr><th>Metric</th><th class="num">Value</th><th>Result</th></tr>
+    ${c.metrics.map((m) => `<tr><td class="mono">${esc(m.name)}</td><td class="num">${num(m.value, m.value % 1 ? 1 : 0)}</td>
+      <td>${m.passed == null ? "" : m.passed ? `<span class="ok">ok</span>` : `<span class="bad">fail</span>`} <span class="muted">${esc(m.detail || "")}</span></td></tr>`).join("")}</table>`;
+}
+
+// ---------------------------------------------------------------- wiring
+async function loadAll() {
+  store.set("ps-key", $("key").value); store.set("ps-flag", $("flag").value);
+  const [flags, cat, vers] = await Promise.all([api("/admin/flags"), api("/admin/metrics-catalog"),
+    api(`/admin/flags/${flag()}/versions`).catch((e) => { say(`Prompt versions unavailable: ${e.message}`, true); return []; })]);
+  $("flags").innerHTML = flags.map((f) => `<option value="${esc(f)}">`).join("");
+  catalog = cat; versions = vers;
+  renderPrompts();
+  await Promise.all([loadOverview(), loadEvaluation(), loadRollouts(), loadCalls()]);
+}
+
+document.addEventListener("click", (e) => {
+  const t = e.target;
+  if (t.dataset.tab) {
+    document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b === t));
+    document.querySelectorAll("[data-view]").forEach((v) => v.classList.toggle("hidden", v.dataset.view !== t.dataset.tab));
+  } else if (t.dataset.approve) {
+    const input = $(`pct-${t.dataset.approve}`);
+    act(() => api(`/admin/promotions/${t.dataset.approve}/approve`, {method: "POST", body: JSON.stringify(input ? {general_percent: Number(input.value)} : {})}), "Promotion approved.");
+  } else if (t.dataset.reject) {
+    act(() => api(`/admin/promotions/${t.dataset.reject}/reject`, {method: "POST"}), "Promotion rejected.");
+  } else if (t.dataset.remove !== undefined) {
+    t.closest("[data-threshold],[data-criterion]").remove();
+  } else if (t.dataset.edit) {
+    const v = versions.find((x) => x.version === t.dataset.edit);
+    $("v-name").value = v.version; $("v-prompt").value = v.system_prompt || ""; $("v-model").value = v.model || "";
+    $("v-temp").value = v.temperature ?? ""; $("v-max").value = v.max_tokens ?? ""; $("v-prompt").focus();
+  } else if (t.dataset.call) {
+    e.preventDefault(); openCall(t.dataset.call).catch((err) => say(err.message, true));
+  }
+});
+document.addEventListener("input", (e) => { if (e.target.dataset.weight !== undefined) updateWeightSum(); });
+$("load").onclick = () => act(() => Promise.resolve());
+$("hours").onchange = () => loadOverview().catch((e) => say(e.message, true));
+$("failed-only").onchange = () => loadCalls().catch((e) => say(e.message, true));
+$("call-open").onclick = () => openCall($("call-lookup").value.trim()).catch((e) => say(e.message, true));
+$("add-threshold").onclick = () => $("thresholds").insertAdjacentHTML("beforeend", thresholdRow());
+$("add-criterion").onclick = () => $("criteria").insertAdjacentHTML("beforeend", criterionRow());
+$("save-eval").onclick = () => act(() => api(`/admin/flags/${flag()}/eval-config`, {method: "PUT", body: JSON.stringify(readEvaluation())}), "Evaluation settings saved.");
+$("r-start").onclick = () => act(() => api(`/admin/flags/${flag()}/rollouts`, {method: "POST", body: JSON.stringify({version: $("r-version").value})}), "Rollout started.");
+$("v-save").onclick = () => {
+  const name = $("v-name").value.trim(), num_ = (id) => $(id).value === "" ? null : Number($(id).value);
+  if (!name) return say("Give the version a name.", true);
+  act(() => api(`/admin/flags/${flag()}/versions/${encodeURIComponent(name)}`, {method: "PUT", body: JSON.stringify({
+    system_prompt: $("v-prompt").value || null, model: $("v-model").value || null, temperature: num_("v-temp"), max_tokens: num_("v-max")})}), `Saved ${name}.`);
+};
+document.addEventListener("click", (e) => {
+  if (e.target.id !== "save-weights") return;
+  const weights = Object.fromEntries([...document.querySelectorAll("[data-weight]")].map((i) => [i.dataset.weight, Number(i.value)]));
+  act(() => api(`/admin/flags/${flag()}/weights`, {method: "PUT", body: JSON.stringify(weights)}), "Weights saved.");
+});
+
+$("key").value = store.get("ps-key") || "";
+$("flag").value = store.get("ps-flag") || "ps_prompt";
+if ($("key").value) act(() => Promise.resolve());
+else say("Enter the admin key (PROMPTSMITH_ADMIN_API_KEY) and a prompt flag, then Load.");
+</script>
+</body>
+</html>

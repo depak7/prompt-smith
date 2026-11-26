@@ -91,3 +91,21 @@ async def test_reopened_call_is_evaluated_again(env):
     await store._queue.join()
     row = await store.get_call(call_id)
     assert (row["ended_at"], row["evaluated_at"]) == (None, None)
+
+
+async def test_dashboard_aggregates(env):
+    conn, store, prefix, flag = env
+    await store.put_eval_config(flag, {"thresholds": [{"metric": "ttft_p95_ms", "op": ">", "value": 1000}]})
+    await make_call(conn, store, f"{prefix}-a", flag, [200, 400])
+    await make_call(conn, store, f"{prefix}-b", flag, [1500])
+    worker = CallEvaluator(store, None)
+    while await worker.run_once():
+        pass
+    agg = (await store.variant_metrics(flag, 24))["v1"]
+    assert (agg["calls"], agg["evaluated"], agg["pass_rate"]) == (2, 2, 0.5)
+    assert type(agg["pass_rate"]) is float and type(agg["metrics"]["ttft_p95_ms"]["pass_rate"]) is float  # not Decimal
+    assert agg["metrics"]["ttft_p95_ms"]["avg"] == 950 and agg["metrics"]["ttft_p95_ms"]["pass_rate"] == 0.5
+    assert agg["metrics"]["turns"]["pass_rate"] is None
+    failed = await store.recent_calls(flag, failed_only=True, limit=10)
+    assert [c["call_id"] for c in failed] == [f"{prefix}-b"]
+    assert flag in await store.known_flags()

@@ -8,6 +8,11 @@ Evaluation (Postgres):
     GET  /admin/flags/{flag_key}/eval-config          thresholds, judge criteria, judge sample %, rollout policy
     PUT  /admin/flags/{flag_key}/eval-config
     GET  /admin/calls/{call_id}                       one call with its metrics and verdict
+Dashboard:
+    GET  /admin/flags                                 flags with calls or an eval config
+    GET  /admin/metrics-catalog                       rule metrics that thresholds can use
+    GET  /admin/flags/{flag_key}/metrics?hours=24     per-variant pass rate and metrics
+    GET  /admin/flags/{flag_key}/calls?failed=true    recent evaluated calls
 Rollouts (Postgres + flag system):
     POST /admin/flags/{flag_key}/rollouts             {"version": "v2"}: start at the first cohort
     GET  /admin/flags/{flag_key}/rollouts             recent rollouts with their audit trail
@@ -237,3 +242,26 @@ async def approve_promotion(request_id: int, body: ApproveBody | None = None, co
 async def reject_promotion(request_id: int, container: Container = Depends(_admin)) -> dict:
     await _run(_governor(container).reject(request_id))
     return {"id": request_id, "status": "rejected"}
+
+
+# ---------------------------------------------------------------- dashboard
+
+
+@router.get("/admin/flags")
+async def list_flags(container: Container = Depends(_admin)) -> list[str]:
+    return await _store(container).known_flags()
+
+
+@router.get("/admin/metrics-catalog")
+async def metrics_catalog(container: Container = Depends(_admin)) -> dict[str, str]:
+    return RULE_METRICS
+
+
+@router.get("/admin/flags/{flag_key}/metrics")
+async def variant_metrics(flag_key: str, hours: float = 24, container: Container = Depends(_admin)) -> dict:
+    return await _store(container).variant_metrics(flag_key, hours)
+
+
+@router.get("/admin/flags/{flag_key}/calls")
+async def recent_calls(flag_key: str, failed: bool = False, limit: int = 20, container: Container = Depends(_admin)) -> list[dict]:
+    return await _store(container).recent_calls(flag_key, failed_only=failed, limit=min(limit, 200))

@@ -247,7 +247,15 @@ class PostgresStore:
         metrics = await self._pool.fetch(
             "SELECT name, value, passed, detail FROM call_metrics WHERE call_id = $1 ORDER BY name", call_id
         )
-        return {**dict(call), "metrics": [dict(m) for m in metrics]}
+        turns = await self._pool.fetch(
+            """
+            SELECT created_at, variant_version, flag_reason, status, ttft_ms, total_ms, user_text, response_text,
+                   finish_reason, error
+            FROM turns WHERE call_id = $1 ORDER BY id
+            """,
+            call_id,
+        )
+        return {**dict(call), "metrics": [dict(m) for m in metrics], "turns": [dict(t) for t in turns]}
 
     # ---------------------------------------------------------- RolloutStore
 
@@ -371,6 +379,57 @@ class PostgresStore:
             "SELECT * FROM promotion_requests WHERE status = $1 ORDER BY id DESC LIMIT 100", status
         )
         return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------ dashboard
+
+    async def variant_metrics(self, flag_key: str, hours: float) -> dict:
+        """Per variant over the last ``hours``: call counts, pass rate, and each metric's
+        average / p95 / pass rate across calls."""
+        calls = await self._pool.fetch(
+            """
+            SELECT variant->>'version' AS variant, count(*) AS calls,
+                   count(*) FILTER (WHERE evaluated_at IS NOT NULL) AS evaluated,
+                   count(*) FILTER (WHERE judged) AS judged,
+                   (avg(passed::int) FILTER (WHERE evaluated_at IS NOT NULL))::float8 AS pass_rate
+            FROM calls WHERE flag_key = $1 AND started_at > now() - make_interval(hours => $2)
+            GROUP BY 1
+            """,
+            flag_key, hours,
+        )
+        metrics = await self._pool.fetch(
+            """
+            SELECT c.variant->>'version' AS variant, m.name, avg(m.value) AS avg,
+                   percentile_cont(0.95) WITHIN GROUP (ORDER BY m.value) AS p95,
+                   avg(m.passed::int)::float8 AS pass_rate
+            FROM call_metrics m JOIN calls c USING (call_id)
+            WHERE c.flag_key = $1 AND c.started_at > now() - make_interval(hours => $2)
+            GROUP BY 1, 2
+            """,
+            flag_key, hours,
+        )
+        out = {r["variant"]: {**{k: r[k] for k in ("calls", "evaluated", "judged", "pass_rate")}, "metrics": {}}
+               for r in calls}
+        for m in metrics:
+            out[m["variant"]]["metrics"][m["name"]] = {"avg": m["avg"], "p95": m["p95"], "pass_rate": m["pass_rate"]}
+        return out
+
+    async def recent_calls(self, flag_key: str, *, failed_only: bool, limit: int) -> list[dict]:
+        rows = await self._pool.fetch(
+            """
+            SELECT call_id, variant->>'version' AS variant, agent_id, cohort, started_at, ended_at, passed, failures
+            FROM calls
+            WHERE flag_key = $1 AND evaluated_at IS NOT NULL AND (NOT $2 OR passed = false)
+            ORDER BY evaluated_at DESC LIMIT $3
+            """,
+            flag_key, failed_only, limit,
+        )
+        return [dict(r) for r in rows]
+
+    async def known_flags(self) -> list[str]:
+        rows = await self._pool.fetch(
+            "SELECT flag_key FROM eval_configs UNION SELECT DISTINCT flag_key FROM calls ORDER BY 1"
+        )
+        return [r["flag_key"] for r in rows]
 
     async def _sweep_loop(self, idle_timeout_s: float, every_s: float) -> None:
         while True:

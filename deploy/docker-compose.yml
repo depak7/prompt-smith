@@ -1,5 +1,5 @@
-# Local stack: self-hosted Flagsmith + Postgres.
-# PromptSmith API/worker services are added in CP6.
+# Self-hosted stack: Postgres, Flagsmith, and two PromptSmith gateway replicas.
+# First run: ./scripts/bootstrap.sh (creates Flagsmith keys and deploy/.env).
 name: promptsmith
 
 x-flagsmith-env: &flagsmith-env
@@ -34,7 +34,7 @@ services:
   flagsmith:
     image: flagsmith/flagsmith:${FLAGSMITH_VERSION:-2.295.2}
     environment: *flagsmith-env
-    ports: ["8000:8000"]
+    ports: ["${FLAGSMITH_PORT:-8000}:8000"]
     depends_on:
       postgres: { condition: service_healthy }
     healthcheck:
@@ -48,6 +48,28 @@ services:
     environment: *flagsmith-env
     depends_on:
       flagsmith: { condition: service_healthy }  # API runs the migrations first
+
+  promptsmith-migrate:
+    build: ..
+    command: ["promptsmith", "migrate"]
+    environment: &promptsmith-env
+      PROMPTSMITH_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/promptsmith
+      PROMPTSMITH_FLAG_PROVIDER: flagsmith
+      PROMPTSMITH_CONTROL_PLANE: flagsmith
+      PROMPTSMITH_FLAGSMITH_API_URL: http://flagsmith:8000/api/v1/
+    env_file: [{ path: .env, required: false }]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  promptsmith:
+    build: ..
+    environment: *promptsmith-env
+    env_file: [{ path: .env, required: false }]
+    deploy: { replicas: 2 }  # each replica also runs call evaluation and rollout governance
+    ports: ["${PROMPTSMITH_PORTS:-8080-8081}:8080"]
+    depends_on:
+      promptsmith-migrate: { condition: service_completed_successfully }
+      flagsmith: { condition: service_healthy }
 
 volumes:
   pgdata:

@@ -1,0 +1,164 @@
+"""Admin API (Bearer PROMPTSMITH_ADMIN_API_KEY).
+
+Prompt registry (reads/writes go straight to the flag system):
+    GET  /admin/flags/{flag_key}/versions             list versions with weights
+    PUT  /admin/flags/{flag_key}/versions/{version}   create or overwrite a version
+    PUT  /admin/flags/{flag_key}/weights              {"v1": 70, "v2": 30}
+Evaluation (Postgres):
+    GET  /admin/flags/{flag_key}/eval-config          thresholds, judge criteria, judge sample %
+    PUT  /admin/flags/{flag_key}/eval-config
+    GET  /admin/calls/{call_id}                       one call with its metrics and verdict
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import logging
+from typing import TYPE_CHECKING, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field, field_validator
+
+from promptsmith.core.evaluation import RULE_METRICS
+from promptsmith.core.models import PromptVariant
+from promptsmith.core.registry import PromptRegistry, RegistryError
+
+if TYPE_CHECKING:
+    from promptsmith.adapters.store.postgres import PostgresStore
+    from promptsmith.bootstrap import Container
+
+log = logging.getLogger(__name__)
+router = APIRouter()
+
+
+class VersionBody(BaseModel):
+    system_prompt: str | None = None
+    model: str | None = None
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    max_tokens: int | None = Field(default=None, gt=0)
+
+
+class CriterionBody(BaseModel):
+    key: str = Field(pattern=r"^[a-z0-9_]{1,50}$")
+    question: str = Field(min_length=5, max_length=500)
+
+
+class ThresholdBody(BaseModel):
+    metric: str
+    op: Literal[">", ">=", "<", "<="]
+    value: float
+
+    @field_validator("metric")
+    @classmethod
+    def _known(cls, metric: str) -> str:
+        if metric not in RULE_METRICS:
+            raise ValueError(f"unknown metric; choose one of: {', '.join(RULE_METRICS)}")
+        return metric
+
+
+class EvalConfigBody(BaseModel):
+    judge_sample_percent: float = Field(default=100, ge=0, le=100)
+    criteria: list[CriterionBody] = []
+    thresholds: list[ThresholdBody] = []
+
+    @field_validator("criteria")
+    @classmethod
+    def _unique(cls, criteria: list[CriterionBody]) -> list[CriterionBody]:
+        if len({c.key for c in criteria}) != len(criteria):
+            raise ValueError("criterion keys must be unique")
+        return criteria
+
+
+# ------------------------------------------------------------------ helpers
+
+
+def _admin(request: Request) -> Container:
+    container = request.app.state.container
+    key = container.settings.admin_api_key
+    if not key:
+        raise HTTPException(404, "admin API is disabled (PROMPTSMITH_ADMIN_API_KEY not set)")
+    token = (request.headers.get("authorization") or "").removeprefix("Bearer ").strip()
+    if not hmac.compare_digest(token, key):
+        raise HTTPException(401, "invalid admin API key")
+    return container
+
+
+def _registry(container: Container) -> PromptRegistry:
+    if container.registry is None:
+        raise HTTPException(404, "prompt registry is not enabled (PROMPTSMITH_CONTROL_PLANE=none)")
+    return container.registry
+
+
+def _store(container: Container) -> PostgresStore:
+    if container.store is None:
+        raise HTTPException(404, "call tracking is not enabled (PROMPTSMITH_DATABASE_URL not set)")
+    return container.store
+
+
+async def _run(call):
+    try:
+        return await call
+    except RegistryError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except (RuntimeError, LookupError) as exc:  # flag system rejected or unreachable
+        log.exception("control plane call failed")
+        raise HTTPException(502, str(exc)) from exc
+
+
+async def _apply(container: Container) -> None:
+    """Serve the change from this replica now; other replicas pick it up on their next poll."""
+    await asyncio.to_thread(container.evaluator.refresh)
+
+
+# ---------------------------------------------------------- prompt registry
+
+
+@router.get("/admin/flags/{flag_key}/versions")
+async def list_versions(flag_key: str, container: Container = Depends(_admin)) -> list[dict]:
+    states = await _run(_registry(container).list(flag_key))
+    return [{**s.variant.to_payload(), "weight": s.weight} for s in states]
+
+
+@router.put("/admin/flags/{flag_key}/versions/{version}")
+async def save_version(flag_key: str, version: str, body: VersionBody, container: Container = Depends(_admin)) -> dict:
+    variant = PromptVariant(version=version, **body.model_dump())
+    await _run(_registry(container).save_version(flag_key, variant))
+    await _apply(container)
+    return variant.to_payload()
+
+
+@router.put("/admin/flags/{flag_key}/weights")
+async def set_weights(flag_key: str, weights: dict[str, float], container: Container = Depends(_admin)) -> dict:
+    await _run(_registry(container).set_weights(flag_key, weights))
+    await _apply(container)
+    return weights
+
+
+# --------------------------------------------------------------- evaluation
+
+
+@router.get("/admin/flags/{flag_key}/eval-config")
+async def get_eval_config(flag_key: str, container: Container = Depends(_admin)) -> dict:
+    config = await _store(container).get_eval_config(flag_key)
+    return EvalConfigBody(
+        judge_sample_percent=config.judge_sample_percent,
+        criteria=[CriterionBody(key=c.key, question=c.question) for c in config.criteria],
+        thresholds=[ThresholdBody(metric=t.metric, op=t.op, value=t.value) for t in config.thresholds],
+    ).model_dump()
+
+
+@router.put("/admin/flags/{flag_key}/eval-config")
+async def put_eval_config(flag_key: str, body: EvalConfigBody, container: Container = Depends(_admin)) -> dict:
+    if body.criteria and body.judge_sample_percent > 0 and not container.settings.judge_model:
+        raise HTTPException(400, "judge criteria need a judge model: set PROMPTSMITH_JUDGE_MODEL")
+    await _store(container).put_eval_config(flag_key, body.model_dump())
+    return body.model_dump()
+
+
+@router.get("/admin/calls/{call_id}")
+async def get_call(call_id: str, container: Container = Depends(_admin)) -> dict:
+    call = await _store(container).get_call(call_id)
+    if call is None:
+        raise HTTPException(404, f"unknown call {call_id!r}")
+    return call

@@ -1,0 +1,53 @@
+# Local stack: self-hosted Flagsmith + Postgres.
+# PromptSmith API/worker services are added in CP6.
+name: promptsmith
+
+x-flagsmith-env: &flagsmith-env
+  DATABASE_URL: postgresql://postgres:postgres@postgres:5432/flagsmith
+  ENVIRONMENT: production
+  DJANGO_ALLOWED_HOSTS: "*"
+  DJANGO_SECRET_KEY: change-me-in-production
+  ALLOW_ADMIN_INITIATION_VIA_CLI: "true"
+  ADMIN_EMAIL: admin@example.com
+  ORGANISATION_NAME: PromptSmith
+  PROJECT_NAME: voice-agents
+  FLAGSMITH_DOMAIN: localhost:8000
+  ENABLE_ADMIN_ACCESS_USER_PASS: "true"
+  USE_POSTGRES_FOR_ANALYTICS: "true"
+  TASK_RUN_METHOD: TASK_PROCESSOR
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports: ["${PG_PORT:-55432}:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      retries: 30
+
+  flagsmith:
+    image: flagsmith/flagsmith:${FLAGSMITH_VERSION:-2.295.2}
+    environment: *flagsmith-env
+    ports: ["8000:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health/liveness/')\""]
+      interval: 3s
+      retries: 60
+
+  flagsmith-task-processor:
+    image: flagsmith/flagsmith:${FLAGSMITH_VERSION:-2.295.2}
+    command: run-task-processor
+    environment: *flagsmith-env
+    depends_on:
+      flagsmith: { condition: service_healthy }  # API runs the migrations first
+
+volumes:
+  pgdata:

@@ -1,0 +1,76 @@
+[project]
+name = "promptsmith"
+version = "0.1.0"
+description = "Self-hosted Prompt Ops & guardrail gateway for voice agents: an OpenAI-compatible proxy driven by feature flags."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "asyncpg>=0.32.0",
+    "fastapi>=0.165.0",
+    "httpx>=0.28.1",
+    "openfeature-sdk>=0.9.0",
+    "pydantic-settings>=2.16.3",
+    "uvicorn[standard]>=0.54.0",
+]
+
+[project.optional-dependencies]
+flagsmith = [
+    "flagsmith>=6.7.0",
+    "openfeature-provider-flagsmith>=1.0.0",
+]
+
+[project.scripts]
+promptsmith = "promptsmith.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.11.3,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "import-linter>=2.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["integration: needs the docker-compose stack (deploy/docker-compose.yml)"]
+addopts = "-m 'not integration'"
+
+[tool.importlinter]
+root_package = "promptsmith"
+include_external_packages = true
+exclude_type_checking_imports = true
+
+[[tool.importlinter.contracts]]
+name = "core is vendor-neutral"
+type = "forbidden"
+source_modules = ["promptsmith.core"]
+forbidden_modules = [
+    "promptsmith.adapters",
+    "promptsmith.api",
+    "promptsmith.bootstrap",
+    "fastapi",
+    "starlette",
+    "httpx",
+    "openfeature",
+    "flagsmith",
+    "openfeature_flagsmith",
+]
+
+[[tool.importlinter.contracts]]
+name = "only the flagsmith adapter touches the Flagsmith SDK"
+type = "forbidden"
+source_modules = [
+    "promptsmith.core",
+    "promptsmith.api",
+    "promptsmith.adapters.llm",
+    "promptsmith.adapters.signals",
+    "promptsmith.adapters.recorders",
+    "promptsmith.adapters.flags.openfeature",
+]
+forbidden_modules = ["flagsmith", "openfeature_flagsmith"]

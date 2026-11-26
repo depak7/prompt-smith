@@ -1,0 +1,139 @@
+"""RolloutControlPlane over the Flagsmith Admin API.
+
+A prompt flag is a Flagsmith MULTIVARIATE feature whose values are variant JSON
+payloads. Flagsmith's model: the environment value is the "control" variant and
+gets whatever traffic the other (multivariate) options don't.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping
+from typing import Any
+
+import httpx
+
+from promptsmith.core.models import PromptVariant
+from promptsmith.core.ports import VariantState
+
+
+class FlagsmithControlPlane:
+    def __init__(
+        self,
+        *,
+        api_url: str,
+        admin_api_key: str,
+        project_id: int,
+        environment_key: str,  # the environment's client-side key (not ser.…)
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        self._project = project_id
+        self._env = environment_key
+        self._http = httpx.AsyncClient(
+            base_url=api_url.rstrip("/"),
+            headers={"Authorization": f"Api-Key {admin_api_key}"},
+            timeout=10.0,
+            transport=transport,
+        )
+
+    # ------------------------------------------------------------ http helpers
+
+    async def _call(self, method: str, path: str, **kwargs: Any) -> Any:
+        resp = await self._http.request(method, path, **kwargs)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Flagsmith {method} {path} -> {resp.status_code}: {resp.text[:300]}")
+        return resp.json() if resp.content else None
+
+    async def _feature(self, flag_key: str) -> dict | None:
+        page = await self._call("GET", f"/projects/{self._project}/features/", params={"search": flag_key})
+        return next((f for f in page["results"] if f["name"] == flag_key), None)
+
+    async def _env_state(self, feature_id: int) -> dict:
+        page = await self._call("GET", f"/environments/{self._env}/featurestates/", params={"feature": feature_id})
+        return page["results"][0]
+
+    async def _options(self, feature_id: int) -> list[dict]:
+        page = await self._call(
+            "GET", f"/projects/{self._project}/features/{feature_id}/mv-options/", params={"page_size": 100}
+        )
+        if page.get("next"):
+            raise RuntimeError("more than 100 variants on one flag is not supported")
+        return page["results"]
+
+    async def _put_env_state(self, feature_id: int, state: dict, value: str, allocations: Mapping[int, float]) -> None:
+        # The plain PATCH endpoint 500s without environment/feature in the body;
+        # the environment-scoped PUT with a full body is the one that works.
+        await self._call("PUT", f"/environments/{self._env}/featurestates/{state['id']}/", json={
+            "feature": feature_id,
+            "environment": state["environment"],
+            "enabled": state["enabled"],
+            "feature_state_value": value,
+            "multivariate_feature_state_values": [
+                {"id": mv["id"], "multivariate_feature_option": mv["multivariate_feature_option"],
+                 "percentage_allocation": allocations.get(mv["multivariate_feature_option"], mv["percentage_allocation"])}
+                for mv in state["multivariate_feature_state_values"]
+            ],
+        })
+
+    @staticmethod
+    def _version(raw: Any) -> str | None:
+        try:
+            return json.loads(raw).get("version")
+        except (TypeError, ValueError, AttributeError):
+            return None
+
+    # -------------------------------------------------------------------- port
+
+    async def get_variants(self, flag_key: str) -> list[VariantState]:
+        feature = await self._feature(flag_key)
+        if feature is None:
+            return []
+        state = await self._env_state(feature["id"])
+        options = {o["id"]: o["string_value"] for o in await self._options(feature["id"])}
+        out: list[VariantState] = []
+        for mv in state["multivariate_feature_state_values"]:
+            raw = options.get(mv["multivariate_feature_option"])
+            if self._version(raw):
+                out.append(VariantState(PromptVariant.from_payload(json.loads(raw)), mv["percentage_allocation"]))
+        if self._version(state["feature_state_value"]):
+            control = 100.0 - sum(mv["percentage_allocation"] for mv in state["multivariate_feature_state_values"])
+            out.insert(0, VariantState(PromptVariant.from_payload(json.loads(state["feature_state_value"])), control))
+        return out
+
+    async def upsert_variant(self, flag_key: str, variant: PromptVariant) -> None:
+        value = json.dumps(variant.to_payload())
+        feature = await self._feature(flag_key)
+        if feature is None:
+            await self._call("POST", f"/projects/{self._project}/features/", json={
+                "name": flag_key, "type": "MULTIVARIATE", "initial_value": value, "default_enabled": True,
+            })
+            return
+        state = await self._env_state(feature["id"])
+        if self._version(state["feature_state_value"]) == variant.version:
+            await self._put_env_state(feature["id"], state, value, {})
+            return
+        for option in await self._options(feature["id"]):
+            if self._version(option["string_value"]) == variant.version:
+                await self._call("PUT", f"/projects/{self._project}/features/{feature['id']}/mv-options/{option['id']}/",
+                                 json={**option, "string_value": value})
+                return
+        await self._call("POST", f"/projects/{self._project}/features/{feature['id']}/mv-options/", json={
+            "type": "unicode", "string_value": value, "default_percentage_allocation": 0, "feature": feature["id"],
+        })
+
+    async def set_weights(self, flag_key: str, weights: Mapping[str, float]) -> None:
+        feature = await self._feature(flag_key)
+        if feature is None:
+            raise LookupError(f"flag {flag_key!r} does not exist in Flagsmith")
+        state = await self._env_state(feature["id"])
+        by_version = {self._version(o["string_value"]): o["id"] for o in await self._options(feature["id"])}
+        control = self._version(state["feature_state_value"])
+        allocations = {by_version[v]: w for v, w in weights.items() if v != control}
+        # The control variant implicitly gets the remainder; check that matches what was asked.
+        if control in weights and not math.isclose(100 - sum(allocations.values()), weights[control], abs_tol=0.01):
+            raise ValueError("weights must sum to 100")
+        await self._put_env_state(feature["id"], state, state["feature_state_value"], allocations)
+
+    async def aclose(self) -> None:
+        await self._http.aclose()

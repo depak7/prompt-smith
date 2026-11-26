@@ -20,6 +20,106 @@ voice agent ──base_url──▶ PromptSmith ──▶ any OpenAI-compatible 
                                                evaluations, rollouts, audit trail
 ```
 
+## In simple terms
+
+Your voice bot talks to an LLM. PromptSmith sits in the middle like a **smart switchboard**. Change one setting in your bot (the `base_url`), and from then on PromptSmith decides **which prompt** each call uses, **checks how every call went**, and **rolls bad prompts back automatically**. Changing a prompt never needs a redeploy of your bot.
+
+```
+Caller ─▶ Voice bot (LiveKit / Pipecat / Vapi) ─▶ PromptSmith ─▶ LLM (OpenAI, Groq, ...)
+                                                    │
+                                     Flagsmith (which prompt?)  +  Postgres (what happened?)
+```
+
+### Features
+
+1. **Drop-in gateway.**
+   - It looks exactly like the OpenAI API, so any bot that can talk to OpenAI can talk to PromptSmith.
+   - Replies stream back word by word, as they do from OpenAI.
+   - Speech-to-text, text-to-speech and phone systems are untouched.
+2. **Prompts controlled from outside the code.**
+   - Prompt versions (`v1`, `v2-concise`, …) live in Flagsmith, a feature-flag tool you host yourself.
+   - Each version holds a prompt text, a model, a temperature and a max reply length.
+   - Traffic can be split, for example 90% on v1 and 10% on v2, and changed any time.
+   - The prompt hard-coded in the bot is replaced by the chosen version.
+3. **Very fast decisions.**
+   - Picking the prompt takes about 0.04 ms, because the gateway keeps a copy of the flags in memory.
+   - If Flagsmith goes down, calls keep working on a safe fallback prompt.
+4. **One prompt per call.**
+   - Once a call gets a version, every turn of that call keeps it, even if weights or text change mid-call.
+   - A caller never hears two personalities in one call.
+5. **Every call is recorded.**
+   - What the caller said, what the bot replied, how fast it answered, whether it was cut off, and which prompt version it used.
+   - Saving happens in the background and never slows a call.
+6. **Every call is checked.**
+   - **Automatic checks (no AI):**
+     - Time to the first word (TTFT).
+     - Reply length.
+     - Unspeakable output such as `**bold**`, links or emoji.
+     - Interruptions and failures.
+   - **AI judge:** you write Yes/No questions such as *"Did the agent solve the caller's problem?"*. After the call, another LLM reads the transcript and answers them. A **No** fails the call.
+   - **Thresholds:** for example, if the first word took over 1.5 s, fail the call.
+   - The judge reviews every call or a percentage you choose.
+7. **Safe rollouts: bad is automatic, good is human.**
+   - A new prompt is tried on **internal** callers first, then **beta users**, then **everyone**.
+   - **If it starts failing:** it is pulled back automatically, and its traffic goes to the trusted prompt (the "baseline").
+   - **If it keeps passing:** a human is asked to promote it. Nothing moves without approval. At the last step the approver picks the percentage of all traffic.
+   - Every step is written to a history log.
+8. **Dashboard** at `/ui`, where you can:
+   - see how each prompt version is doing;
+   - edit prompts and traffic weights;
+   - set checks and judge questions;
+   - approve or reject promotions;
+   - open a failed call and read its transcript.
+9. **One-command setup.** `./scripts/bootstrap.sh` starts everything with Docker (database, Flagsmith and two gateway copies) and creates the keys and a starter prompt.
+
+### What happens on one call
+
+1. The bot sends a turn to PromptSmith, labelled with a call ID.
+2. **First turn:** PromptSmith picks a prompt version from Flagsmith according to the weights, and "pins" it to the call in the database. **Later turns** reuse the pinned version.
+3. PromptSmith swaps in that prompt and forwards the turn to the LLM, streaming the reply back while timing it.
+4. The turn is saved to the database in the background.
+5. When the call ends, either through the bot's end-call request or after 2 quiet minutes, a background worker scores it with the checks and the AI judge.
+6. Every 15 seconds the governor looks at the scores of any prompt being rolled out, and either rolls it back or asks a human to promote it.
+
+### How it's built
+
+| Part | What it is | Why |
+|---|---|---|
+| Language | Python + FastAPI | Same language as LiveKit and Pipecat |
+| Flags | Flagsmith, read through OpenFeature (an open standard) | Self-hosted; the standard means other flag tools can be added later |
+| Database | Postgres | Calls, turns, scores, rollouts and history. Shared by all gateway copies |
+| Packaging | Docker + docker compose | Runs anywhere; two gateway copies by default |
+
+**The core is plug-in style.** It only talks to small interfaces:
+- something that picks a flag;
+- something that calls an LLM;
+- something that changes weights;
+- something that stores calls.
+
+Flagsmith, OpenAI-style LLMs and Postgres are plugged in behind those interfaces. Supporting Unleash, Anthropic or a Vapi webhook later means adding a new plug-in without touching the core, and an automatic check (import-linter) stops anyone from breaking that rule.
+
+**Many copies are safe.** The database coordinates them:
+- every copy sees the same pin for a call;
+- each finished call is scored by exactly one copy;
+- only one copy at a time can make a rollout decision for a flag.
+
+**Where things live:**
+- `src/promptsmith/core/`: the logic (choosing prompts, pinning, scoring, judge, rollouts).
+- `src/promptsmith/adapters/`: the plug-ins (Flagsmith, OpenAI-compatible LLMs, Postgres).
+- `src/promptsmith/api/`: the HTTP endpoints.
+- `src/promptsmith/ui/`: the dashboard page.
+- `deploy/`, `scripts/`: Docker setup and the bootstrap script.
+
+### Design choices
+
+- Everything is stored in Postgres; there are no log files to collect.
+- Flagsmith is the only place prompt versions and weights live, with no duplicate copy. Prompt text is edited through PromptSmith; weights can also be changed in the Flagsmith UI.
+- Saving an existing prompt version overwrites it.
+- No Redis: call pins live in Postgres.
+- Transcripts are stored as raw text, without masking.
+- Judge answers are Yes/No, and a No fails the call. Checks, judge questions and rollout rules are set per prompt flag.
+- Failed prompts roll back to the baseline. When promoting to everyone, the approver picks the percentage.
+
 ## Quickstart
 
 Requires Docker and `openssl`.

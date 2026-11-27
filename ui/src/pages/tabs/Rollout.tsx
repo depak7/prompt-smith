@@ -24,7 +24,7 @@ export function RolloutTab({ agent, colors, reload }: TabProps) {
           <section className="card">
             <div className="card-head">
               <div>
-                <h3>{active.version} is being tried</h3>
+                <h2>{active.version} is being tried</h2>
                 <p className="sub">It grows one step at a time. You approve each step; it steps back on its own if quality drops.</p>
               </div>
               <button className="btn danger" disabled={busy}
@@ -38,7 +38,7 @@ export function RolloutTab({ agent, colors, reload }: TabProps) {
           </section>
         ) : (
           <section className="card">
-            <h3>Try a new version safely</h3>
+            <h2>Try a new version safely</h2>
             <p className="sub">
               The new version starts with a few callers and grows step by step{r ? ` (${r.steps.map((s) => share(s)).join(" → ")})` : ""}.
               {" "}{agent.trusted} keeps everyone else until the new version reaches all callers.
@@ -65,7 +65,7 @@ export function RolloutTab({ agent, colors, reload }: TabProps) {
           </section>
         )}
         <section className="card">
-          <h3>Past rollouts</h3>
+          <h2>Past rollouts</h2>
           {past.length === 0 ? <p className="muted small" style={{ marginBottom: 0 }}>None yet.</p> : (
             <table style={{ marginTop: 12 }}>
               <thead><tr><th>Version</th><th>Outcome</th><th className="r">Reached</th><th className="r">Started</th></tr></thead>
@@ -88,7 +88,7 @@ export function RolloutTab({ agent, colors, reload }: TabProps) {
       <div className="stack">
         {agent.approval && <ApprovalCard agent={agent} approval={agent.approval} rollbackBar={r?.rollback_pass_rate} onDone={reload} />}
         <section className="card">
-          <h3>Rules for this agent</h3>
+          <h2>Rules for this agent</h2>
           <p className="sub">Change these on <Link to={`/agents/${agent.id}/checks`}>Quality checks</Link>.</p>
           {r && (
             <div className="rules" style={{ borderTop: 0, paddingTop: 4 }}>

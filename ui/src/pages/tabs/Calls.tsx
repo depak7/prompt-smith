@@ -21,7 +21,7 @@ export function CallsTab({ agent, colors }: TabProps) {
       <section className="card">
         <div className="card-head">
           <div>
-            <h3>{failedOnly ? "Calls that failed a check" : "Recent checked calls"}</h3>
+            <h2>{failedOnly ? "Calls that failed a check" : "Recent checked calls"}</h2>
             <p className="sub">Calls appear here a few seconds after they end. Select one to read it.</p>
           </div>
           <div className="btn-row" role="group" aria-label="Which calls">
@@ -70,7 +70,7 @@ function CallDetail({ callId, colors }: { callId: string; colors: Record<string,
     <section className="card" aria-label={`Call ${c.call_id}`}>
       <div className="card-head">
         <div>
-          <h3 className="mono" style={{ fontSize: 13 }}>{c.call_id}</h3>
+          <h2 className="mono" style={{ fontSize: 13 }}>{c.call_id}</h2>
           <p className="sub">
             <span className="vchip"><i className="sw" style={{ background: colors[c.variant] ?? "var(--line-strong)" }} />{c.variant}</span>
             {c.user_id && <> · caller <span className="mono">{c.user_id}</span></>}

@@ -14,7 +14,7 @@ export function ApprovalCard({ agent, approval, rollbackBar, onDone }: {
   return (
     <section className="card approve" aria-labelledby={`approval-${approval.id}`}>
       <div className="eyebrow">Needs your approval</div>
-      <h3 id={`approval-${approval.id}`}>{question}</h3>
+      <h2 id={`approval-${approval.id}`}>{question}</h2>
       <p className="sub" style={{ color: "var(--ink-2)" }}>
         {approval.version} reaches {share(approval.from_percent)} of callers today and is doing well.
         {target >= 100 && ` After this it becomes the trusted version.`}

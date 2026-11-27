@@ -94,7 +94,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .grid-2 { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 20px; align-items: start; }
 .stack { display: grid; gap: 20px; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 20px; }
-.card h3 { margin: 0; font: 600 15px var(--sans); }
+.card h2, .card h3 { margin: 0; font: 600 15px var(--sans); }
 .card .sub { margin: 2px 0 0; font-size: 13.5px; color: var(--muted); }
 .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .eyebrow { font: 600 11px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
@@ -115,7 +115,7 @@ code { font: 12.5px var(--mono); background: var(--sunken); border: 1px solid va
 /* approval */
 .approve { border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); background: color-mix(in srgb, var(--warn-soft) 60%, var(--surface)); }
 .approve .eyebrow { color: var(--warn-ink); }
-.approve h3 { font: 400 24px/1.2 var(--serif); margin: 6px 0 8px; }
+.approve h2 { font: 400 24px/1.2 var(--serif); margin: 6px 0 8px; }
 .evidence { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; }
 .evidence > div { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 10px 12px; }
 .big { font: 500 22px var(--mono); }
@@ -190,7 +190,7 @@ label.field .hint, .hint { font: 400 12.5px var(--sans); color: var(--muted); }
 .notice.bad { background: var(--bad-soft); border-color: color-mix(in srgb, var(--bad) 30%, var(--line)); color: var(--bad); }
 .divider { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
 .empty { text-align: left; padding: 28px; }
-.empty h3 { font: 400 26px/1.2 var(--serif); margin: 0 0 8px; }
+.empty h2 { font: 400 26px/1.2 var(--serif); margin: 0 0 8px; }
 
 /* versions */
 .version-card { display: grid; gap: 10px; }

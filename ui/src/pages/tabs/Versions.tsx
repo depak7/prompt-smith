@@ -15,7 +15,7 @@ export function VersionsTab({ agent, colors, reload }: TabProps) {
       <div className="stack">
         <div className="card-head">
           <div>
-            <h3 style={{ margin: 0, font: "600 15px var(--sans)" }}>Prompt versions</h3>
+            <h2 style={{ margin: 0, font: "600 15px var(--sans)" }}>Prompt versions</h2>
             <p className="sub muted" style={{ margin: "2px 0 0", fontSize: 13.5 }}>
               Each version is a full prompt, plus optional model settings. Editing a version changes it for everyone who hears it.
             </p>
@@ -64,7 +64,7 @@ function SplitEditor({ agent, colors, reload, locked }: TabProps & { locked: boo
 
   return (
     <section className="card">
-      <h3>Share of callers</h3>
+      <h2>Share of callers</h2>
       <p className="sub">Callers are split by caller ID, so each caller keeps hearing the same version.</p>
       {locked ? (
         <div className="notice warn" style={{ marginTop: 14 }}>
@@ -104,7 +104,7 @@ function LabelRules({ agent, colors, reload }: TabProps) {
 
   return (
     <section className="card">
-      <h3>Labelled callers</h3>
+      <h2>Labelled callers</h2>
       <p className="sub">
         If your bot knows something about a caller, it can send a label (header <code>X-Label: vip</code>). Labelled callers
         always hear the version you choose here, whatever the split.

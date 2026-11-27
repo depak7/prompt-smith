@@ -42,7 +42,7 @@ export function ConnectTab({ agentId }: { agentId?: string }) {
     <div className="grid-2">
       <div className="stack">
         <section className="card">
-          <h3>1. Point the bot at PromptSmith</h3>
+          <h2>1. Point the bot at PromptSmith</h2>
           <p className="sub">Change one setting in the bot: its language model address. Speech, voice and phone setup stay exactly as they are.</p>
           <div className="btn-row" style={{ marginTop: 14 }}>
             <code style={{ padding: "8px 10px", fontSize: 13 }}>{base}</code>
@@ -51,7 +51,7 @@ export function ConnectTab({ agentId }: { agentId?: string }) {
           {!agentId && <p className="hint">Replace <code>&lt;agent-id&gt;</code> with an agent's ID, for example <code>appointments</code>.</p>}
         </section>
         <section className="card">
-          <h3>2. Tell PromptSmith who's calling</h3>
+          <h2>2. Tell PromptSmith who's calling</h2>
           <p className="sub">Send these with each request. Only the caller ID really matters; the rest are optional.</p>
           <table style={{ marginTop: 12 }}>
             <thead><tr><th>Header</th><th>What it does</th></tr></thead>
@@ -63,13 +63,13 @@ export function ConnectTab({ agentId }: { agentId?: string }) {
           </table>
         </section>
         <section className="card">
-          <h3>3. Say when the call ends</h3>
+          <h2>3. Say when the call ends</h2>
           <p className="sub">Optional. Without it, a call counts as ended after 2 minutes of silence, and is checked then.</p>
           <code style={{ display: "block", padding: "10px 12px", marginTop: 12, overflowX: "auto" }}>POST {base}/calls/&lt;call-id&gt;/end</code>
         </section>
       </div>
       <section className="card">
-        <h3>Example</h3>
+        <h2>Example</h2>
         <div className="btn-row" style={{ margin: "12px 0" }} role="tablist">
           {(Object.keys(snippets) as (keyof typeof snippets)[]).map((k) => (
             <button key={k} role="tab" aria-selected={lang === k} className={`btn${lang === k ? " primary" : ""}`} onClick={() => setLang(k)}>{k}</button>

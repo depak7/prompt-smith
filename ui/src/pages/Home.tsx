@@ -13,7 +13,7 @@ export function Home() {
   }
   return (
     <section className="card empty" style={{ maxWidth: 720 }}>
-      <h3>Add your first agent</h3>
+      <h2>Add your first agent</h2>
       <p style={{ marginTop: 0 }}>
         An <b>agent</b> is one of your voice bots, for example <i>Billing</i> or <i>Appointments</i>. Each agent has its own
         prompt versions, and PromptSmith decides which version each caller hears, checks every call, and lets you try

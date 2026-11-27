@@ -36,7 +36,7 @@ export function ChecksTab({ agent, reload }: TabProps) {
     <form className="stack checks-page" onSubmit={submit}>
       <div className="stack">
         <section className="card">
-          <h3>Automatic checks</h3>
+          <h2>Automatic checks</h2>
           <p className="sub">Measured on every call, instantly, at no cost. A call fails if any of these happens.</p>
           <div style={{ display: "grid", gap: 10, marginTop: 14 }}>
             {form.thresholds.length === 0 && (
@@ -74,7 +74,7 @@ export function ChecksTab({ agent, reload }: TabProps) {
         </section>
 
         <section className="card">
-          <h3>AI reviewer</h3>
+          <h2>AI reviewer</h2>
           <p className="sub">After each call, an AI reads the transcript and answers these Yes/No questions. A "No" fails the call.</p>
           <div style={{ display: "grid", gap: 10, marginTop: 14 }}>
             {form.criteria.length === 0 && <p className="muted small" style={{ margin: 0 }}>No questions yet. Try "Did the agent solve what the caller asked for?"</p>}
@@ -102,7 +102,7 @@ export function ChecksTab({ agent, reload }: TabProps) {
 
       <div className="stack">
         <section className="card">
-          <h3>Rollout rules</h3>
+          <h2>Rollout rules</h2>
           <p className="sub">How a new version is grown and when it steps back.</p>
           <div className="form" style={{ marginTop: 14 }}>
             <label className="field">Steps, as a share of callers

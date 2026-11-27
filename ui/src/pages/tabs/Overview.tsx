@@ -14,7 +14,7 @@ export function OverviewTab({ agent, colors, reload }: TabProps) {
     <div className="grid-2">
       <div className="stack">
         <section className="card">
-          <h3>Who hears what</h3>
+          <h2>Who hears what</h2>
           <p className="sub">Each square is 1 in 100 callers, coloured by the prompt version they hear.</p>
           <HearGrid agent={agent} colors={colors} />
           <RoutingRules agent={agent} />
@@ -27,7 +27,7 @@ export function OverviewTab({ agent, colors, reload }: TabProps) {
         )}
         {agent.calls === 0 ? (
           <section className="card">
-            <h3>Connect this agent's bot</h3>
+            <h2>Connect this agent's bot</h2>
             <p className="sub">Nothing has called {agent.endpoint} yet. Point the bot's language model address here; its calls show up within seconds.</p>
             <div className="btn-row" style={{ marginTop: 14 }}>
               <Link to={`/agents/${agent.id}/connect`} className="btn primary">See how to connect</Link>
@@ -35,7 +35,7 @@ export function OverviewTab({ agent, colors, reload }: TabProps) {
           </section>
         ) : (
         <section className="card">
-          <h3>Recent problems</h3>
+          <h2>Recent problems</h2>
           <p className="sub">The latest calls that failed a check.</p>
           {agent.problems.length === 0
             ? <p className="muted small" style={{ marginBottom: 0 }}>Nothing failed recently.</p>
@@ -66,7 +66,7 @@ function QualityToday({ agentId, checks }: { agentId: string; checks: Check[] })
     <section className="card">
       <div className="card-head">
         <div>
-          <h3>Quality in the last 24 hours</h3>
+          <h2>Quality in the last 24 hours</h2>
           <p className="sub">Every finished call is checked. A call passes only if it meets all of these.</p>
         </div>
         <Link to={`/agents/${agentId}/checks`} className="btn quiet">Edit</Link>

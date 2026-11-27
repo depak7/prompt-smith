@@ -47,6 +47,21 @@ async def make_call(conn, store, call_id, flag, ttfts, ended_ago_s=60):
     )
 
 
+async def evaluate(store, call_ids, timeout_s=15):
+    """Run a worker, then wait until every call is evaluated. Other replicas (e.g. a
+    running gateway on the same database) may evaluate some of them first; that's fine."""
+    worker = CallEvaluator(store, None)
+    while await worker.run_once() is not None:
+        pass
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while True:
+        calls = {c: await store.get_call(c) for c in call_ids}
+        if all(c["evaluated_at"] for c in calls.values()):
+            return calls
+        assert asyncio.get_running_loop().time() < deadline, "calls were not evaluated in time"
+        await asyncio.sleep(0.2)
+
+
 async def test_end_to_end_evaluation_in_postgres(env):
     conn, store, prefix, flag = env
     await store.put_eval_config(flag, {"judge_sample_percent": 100, "criteria": [],
@@ -56,13 +71,10 @@ async def test_end_to_end_evaluation_in_postgres(env):
     await make_call(conn, store, f"{prefix}-slow", flag, [200, 1800])
     await make_call(conn, store, f"{prefix}-just-ended", flag, [200], ended_ago_s=0)  # inside the grace period
 
-    worker = CallEvaluator(store, None)
-    results = []
-    while (ev := await worker.run_once()) is not None:
-        results.append(ev)
-    assert sorted((e.call_id.removeprefix(prefix + "-"), e.passed) for e in results) == [("fast", True), ("slow", False)]
+    calls = await evaluate(store, [f"{prefix}-fast", f"{prefix}-slow"])
+    assert (calls[f"{prefix}-fast"]["passed"], calls[f"{prefix}-slow"]["passed"]) == (True, False)
 
-    slow = await store.get_call(f"{prefix}-slow")
+    slow = calls[f"{prefix}-slow"]
     assert slow["passed"] is False and slow["failures"] == ["ttft_p95_ms > 1000 (was 1800)"]
     metrics = {m["name"]: m for m in slow["metrics"]}
     assert metrics["ttft_p95_ms"]["value"] == 1800 and metrics["ttft_p95_ms"]["passed"] is False
@@ -76,7 +88,11 @@ async def test_concurrent_workers_never_share_a_call(env):
         await make_call(conn, store, f"{prefix}-{i}", flag, [100])
     claimed = await asyncio.gather(*(store.claim_ended_call(5) for _ in range(30)))
     ids = [c.call_id for c in claimed if c is not None]
-    assert len(ids) == 20 and len(set(ids)) == 20
+    assert len(ids) == len(set(ids))  # no call is ever handed to two workers
+    # every call was claimed exactly once: by these workers, or by another replica on the same database
+    unclaimed = await conn.fetchval(
+        "SELECT count(*) FROM calls WHERE call_id LIKE $1 AND eval_claimed_at IS NULL", prefix + "%")
+    assert unclaimed == 0
 
 
 async def test_reopened_call_is_evaluated_again(env):
@@ -84,8 +100,7 @@ async def test_reopened_call_is_evaluated_again(env):
     call_id = f"{prefix}-reopen"
     await make_call(conn, store, call_id, flag, [100])
     await conn.execute("UPDATE calls SET end_reason = 'idle' WHERE call_id = $1", call_id)
-    await CallEvaluator(store, None).run_once()
-    assert (await store.get_call(call_id))["evaluated_at"] is not None
+    await evaluate(store, [call_id])
     variant = PromptVariant("v1", system_prompt="Be brief.")
     store.record(TurnRecord(CallContext(call_id=call_id), Resolution(variant, flag, "PINNED", 1), "m", True, 200, user_text="still there?"))
     await store._queue.join()
@@ -98,9 +113,7 @@ async def test_dashboard_aggregates(env):
     await store.put_eval_config(flag, {"thresholds": [{"metric": "ttft_p95_ms", "op": ">", "value": 1000}]})
     await make_call(conn, store, f"{prefix}-a", flag, [200, 400])
     await make_call(conn, store, f"{prefix}-b", flag, [1500])
-    worker = CallEvaluator(store, None)
-    while await worker.run_once():
-        pass
+    await evaluate(store, [f"{prefix}-a", f"{prefix}-b"])
     agg = (await store.variant_metrics(flag, 24))["v1"]
     assert (agg["calls"], agg["evaluated"], agg["pass_rate"]) == (2, 2, 0.5)
     assert type(agg["pass_rate"]) is float and type(agg["metrics"]["ttft_p95_ms"]["pass_rate"]) is float  # not Decimal

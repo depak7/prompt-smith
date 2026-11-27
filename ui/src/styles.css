@@ -79,6 +79,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .page-desc { margin: 6px 0 0; color: var(--muted); }
 .status-line { font: 400 22px/1.35 var(--serif); margin: 14px 0 0; max-width: 780px; color: var(--ink-2); }
 .status-line b { font-weight: 400; color: var(--ink); }
+.status-line b.ok-text { color: var(--ok); } .status-line b.warn-text { color: var(--warn); } .status-line b.bad-text { color: var(--bad); }
 .chip { font: 12px var(--mono); color: var(--muted); background: var(--sunken); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 6px 8px; white-space: nowrap; }
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: 24px 0; overflow-x: auto; }
 .tabs a { padding: 10px 12px; font-size: 14px; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; white-space: nowrap; }

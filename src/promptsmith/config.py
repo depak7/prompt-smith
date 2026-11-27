@@ -18,8 +18,8 @@ class Settings(BaseSettings):
     upstream_api_key: str | None = None
 
     # Flags. "none" serves fallback_variant on every turn.
+    # Each agent's prompt versions live in the flag "agent_<agent_id>".
     flag_provider: Literal["flagsmith", "none"] = "flagsmith"
-    prompt_flag: str = "ps_prompt"
     # Served whenever the flag system is unreachable, not loaded yet, or the flag is missing.
     # Without a system_prompt the agent's own prompt is used unchanged.
     fallback_variant: dict[str, Any] = {"version": "fallback"}

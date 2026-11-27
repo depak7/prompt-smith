@@ -61,4 +61,4 @@ class PinningResolver:
 
     def _pinned(self, context: CallContext, variant: PromptVariant, start: int) -> Resolution:
         eval_us = (time.perf_counter_ns() - start) // 1000
-        return Resolution(variant, self._resolver.flag_key, "PINNED", eval_us)
+        return Resolution(variant, self._resolver.flag_key_for(context), "PINNED", eval_us)

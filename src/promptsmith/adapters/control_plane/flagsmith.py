@@ -2,8 +2,9 @@
 
 A prompt flag is a Flagsmith MULTIVARIATE feature whose values are variant JSON
 payloads. Flagsmith's model: the environment value is the "control" variant and
-gets whatever traffic the other (multivariate) options don't. A cohort override is
-a segment (trait ``cohort`` equals the cohort name) with its own feature value.
+gets whatever traffic the other (multivariate) options don't. Each option's
+``key`` is the version name, so Flagsmith reports which version a caller got.
+A label rule is a segment (trait ``label`` equals the label) with its own value.
 """
 
 from __future__ import annotations
@@ -17,6 +18,9 @@ import httpx
 
 from promptsmith.core.models import PromptVariant
 from promptsmith.core.ports import VariantState
+
+
+_LABEL_SEGMENT = "ps_label_"
 
 
 class FlagsmithControlPlane:
@@ -61,14 +65,14 @@ class FlagsmithControlPlane:
             self._env_id = (await self._call("GET", f"/environments/{self._env}/"))["id"]
         return self._env_id
 
-    async def _segment_id(self, cohort: str, *, create: bool) -> int | None:
-        name = f"ps_cohort_{cohort}"
+    async def _segment_id(self, label: str, *, create: bool) -> int | None:
+        name = f"{_LABEL_SEGMENT}{label}"
         page = await self._call("GET", f"/projects/{self._project}/segments/", params={"page_size": 100, "q": name})
         if found := next((s["id"] for s in page["results"] if s["name"] == name), None):
             return found
         if not create:
             return None
-        rule = {"property": "cohort", "operator": "EQUAL", "value": cohort}
+        rule = {"property": "label", "operator": "EQUAL", "value": label}
         segment = await self._call("POST", f"/projects/{self._project}/segments/", json={
             "name": name, "project": self._project,
             "rules": [{"type": "ALL", "conditions": [], "rules": [{"type": "ANY", "conditions": [rule]}]}],
@@ -138,10 +142,11 @@ class FlagsmithControlPlane:
         for option in await self._options(feature["id"]):
             if self._version(option["string_value"]) == variant.version:
                 await self._call("PUT", f"/projects/{self._project}/features/{feature['id']}/mv-options/{option['id']}/",
-                                 json={**option, "string_value": value})
+                                 json={**option, "string_value": value, "key": variant.version})
                 return
         await self._call("POST", f"/projects/{self._project}/features/{feature['id']}/mv-options/", json={
-            "type": "unicode", "string_value": value, "default_percentage_allocation": 0, "feature": feature["id"],
+            "type": "unicode", "key": variant.version, "string_value": value,
+            "default_percentage_allocation": 0, "feature": feature["id"],
         })
 
     async def set_weights(self, flag_key: str, weights: Mapping[str, float]) -> None:
@@ -157,11 +162,11 @@ class FlagsmithControlPlane:
             raise ValueError("weights must sum to 100")
         await self._put_env_state(feature["id"], state, state["feature_state_value"], allocations)
 
-    async def set_cohort_override(self, flag_key: str, cohort: str, variant: PromptVariant | None) -> None:
+    async def set_label_override(self, flag_key: str, label: str, variant: PromptVariant | None) -> None:
         feature = await self._feature(flag_key)
         if feature is None:
             raise LookupError(f"flag {flag_key!r} does not exist in Flagsmith")
-        segment = await self._segment_id(cohort, create=variant is not None)
+        segment = await self._segment_id(label, create=variant is not None)
         if segment is None:
             return
         env_id = await self._environment_id()
@@ -177,8 +182,28 @@ class FlagsmithControlPlane:
         await self._call("POST", "/features/featurestates/", json={
             "feature": feature["id"], "environment": env_id, "feature_segment": override["id"], "enabled": True,
             "feature_state_value": {"type": "unicode", "string_value": json.dumps(variant.to_payload())},
-            "multivariate_feature_state_values": [],  # no split inside the cohort: everyone gets this variant
+            "multivariate_feature_state_values": [],  # no split inside the label: everyone gets this version
         })
+
+    async def get_label_overrides(self, flag_key: str) -> dict[str, str]:
+        feature = await self._feature(flag_key)
+        if feature is None:
+            return {}
+        env_id = await self._environment_id()
+        page = await self._call("GET", "/features/feature-segments/", params={"feature": feature["id"], "environment": env_id})
+        labels = {s["id"]: s["segment_name"][len(_LABEL_SEGMENT):] for s in page["results"]
+                  if s["segment_name"].startswith(_LABEL_SEGMENT)}
+        if not labels:
+            return {}
+        states = await self._call("GET", "/features/featurestates/", params={"environment": env_id, "feature": feature["id"]})
+        out = {}
+        for state in states["results"]:
+            if state["feature_segment"] in labels:
+                value = state["feature_state_value"]
+                version = self._version(value.get("string_value") if isinstance(value, dict) else value)
+                if version:
+                    out[labels[state["feature_segment"]]] = version
+        return out
 
     async def aclose(self) -> None:
         await self._http.aclose()

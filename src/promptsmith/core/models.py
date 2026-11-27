@@ -14,18 +14,19 @@ class CallContext:
     call_id: str | None = None
     user_id: str | None = None
     agent_id: str | None = None
-    cohort: str | None = None
+    label: str | None = None  # optional caller label from the bot, e.g. "vip"
 
     @property
     def targeting_key(self) -> str | None:
-        """Identity used for sticky percentage splits: call, then user, then agent."""
-        return self.call_id or self.user_id or self.agent_id
+        """Identity for the percentage split. The caller first, so a returning caller
+        always lands on the same version; the call when the caller is unknown."""
+        return self.user_id or self.call_id or self.agent_id
 
     def attributes(self) -> dict[str, str]:
-        """Traits handed to the flag system for segment rules."""
+        """Traits handed to the flag system for label rules."""
         return {
             key: value
-            for key in ("call_id", "user_id", "agent_id", "cohort")
+            for key in ("call_id", "user_id", "agent_id", "label")
             if (value := getattr(self, key)) is not None
         }
 

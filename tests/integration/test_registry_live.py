@@ -24,7 +24,7 @@ ENV_KEY = os.environ.get("FLAGSMITH_CLIENT_KEY")
 async def registry():
     if not (ADMIN_KEY and ENV_KEY):
         pytest.skip("FLAGSMITH_ADMIN_API_KEY / FLAGSMITH_CLIENT_KEY not set")
-    flag = f"ps_it_{uuid.uuid4().hex[:8]}"
+    flag = f"agent_it_{uuid.uuid4().hex[:8]}"
     cp = FlagsmithControlPlane(api_url="http://localhost:8000/api/v1", admin_api_key=ADMIN_KEY,
                                project_id=1, environment_key=ENV_KEY)
     yield PromptRegistry(cp), flag
@@ -56,7 +56,7 @@ async def test_full_lifecycle(registry):
     assert states["v2"].variant.max_tokens is None  # overwrite replaces the whole version
 
 
-async def test_cohort_override_changes_what_the_cohort_is_served(registry):
+async def test_label_rules_and_version_keys(registry):
     import collections
 
     from promptsmith.adapters.flags.flagsmith import flagsmith_evaluator
@@ -66,23 +66,26 @@ async def test_cohort_override_changes_what_the_cohort_is_served(registry):
     await reg.save_version(flag, PromptVariant("base", system_prompt="base"))
     candidate = PromptVariant("cand", system_prompt="candidate")
     await reg.save_version(flag, candidate)
+    await reg.set_weights(flag, {"base": 50, "cand": 50})
     cp = reg.control_plane
-    await cp.set_cohort_override(flag, "internal", candidate)
-    await cp.set_cohort_override(flag, "internal", candidate)  # idempotent
-    await cp.set_cohort_override(flag, "beta_users", candidate)
+    await cp.set_label_override(flag, "vip", candidate)
+    await cp.set_label_override(flag, "vip", candidate)  # idempotent
+    await cp.set_label_override(flag, "staff", PromptVariant("base", system_prompt="base"))
+    assert await cp.get_label_overrides(flag) == {"vip": "cand", "staff": "base"}
     ev = flagsmith_evaluator(environment_key=os.environ["PROMPTSMITH_FLAGSMITH_ENVIRONMENT_KEY"],
-                             api_url="http://localhost:8000/api/v1/", fallback_flags={})
+                             api_url="http://localhost:8000/api/v1/", fallback_for=lambda name: None)
     try:
-        def served(cohort):
-            return collections.Counter(ev.evaluate(flag, CallContext(call_id=f"c{i}", cohort=cohort), {}).value["version"]
-                                       for i in range(50))
-        assert served("internal") == {"cand": 50} and served("beta_users") == {"cand": 50}
-        assert served(None) == {"base": 50}
-        assert as_map(await reg.list(flag)) == {"base": ("base", 100.0), "cand": ("candidate", 0.0)}  # weights untouched
-        await cp.set_cohort_override(flag, "internal", None)
-        await cp.set_cohort_override(flag, "never_created", None)  # removing a missing override is a no-op
-        ev.refresh()
-        assert served("internal") == {"base": 50} and served("beta_users") == {"cand": 50}
-        await cp.set_cohort_override(flag, "beta_users", None)
+        def served(label):
+            return collections.Counter(ev.evaluate(flag, CallContext(call_id=f"c{i}", user_id=f"u{i}", label=label), {}).value["version"]
+                                       for i in range(200))
+        assert served("vip") == {"cand": 200} and served("staff") == {"base": 200}
+        everyone = served(None)
+        assert set(everyone) == {"base", "cand"} and 70 < everyone["cand"] < 130  # ~50/50 split by caller
+        # the same caller always lands on the same version, call after call
+        assert len({ev.evaluate(flag, CallContext(call_id=f"call-{n}", user_id="u7"), {}).value["version"] for n in range(20)}) == 1
+        await cp.set_label_override(flag, "vip", None)
+        await cp.set_label_override(flag, "never_created", None)  # removing a missing rule is a no-op
+        assert await cp.get_label_overrides(flag) == {"staff": "base"}
+        await cp.set_label_override(flag, "staff", None)
     finally:
         ev.close()

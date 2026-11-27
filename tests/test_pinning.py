@@ -36,7 +36,7 @@ class ChangingFlag:
             def ready(self):
                 return True
 
-        return VariantResolver(Evaluator(), "ps_prompt", FALLBACK)
+        return VariantResolver(Evaluator(), FALLBACK)
 
 
 async def test_call_keeps_its_variant_when_the_flag_changes():

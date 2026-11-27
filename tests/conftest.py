@@ -84,7 +84,7 @@ def make_client(upstream: FakeUpstream, recorder: MemoryRecorder):
         cfg = Settings(_env_file=None, flag_provider="none", **settings)
         container = build_container(
             cfg,
-            evaluator=evaluator or static_evaluator(flags if flags is not None else {"ps_prompt": V2}),
+            evaluator=evaluator or static_evaluator(flags if flags is not None else {"agent_default": V2, "agent_support-bot": V2}),
             llm=OpenAICompatLLM("http://up.test/v1", upstream_key, transport=httpx.MockTransport(upstream)),
             recorder=recorder,
         )

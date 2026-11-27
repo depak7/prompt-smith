@@ -17,7 +17,7 @@ class CohortControlPlane(FakeControlPlane):
         super().__init__()
         self.overrides: dict[tuple[str, str], str] = {}
 
-    async def set_cohort_override(self, flag_key, cohort, variant):
+    async def set_label_override(self, flag_key, cohort, variant):
         if variant is None:
             self.overrides.pop((flag_key, cohort), None)
         else:

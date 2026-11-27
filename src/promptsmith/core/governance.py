@@ -139,7 +139,7 @@ class Governor:
             if baseline == version:
                 raise GovernanceError(f"{version!r} is the baseline")
             rollout = await self._store.create_rollout(flag_key, version, baseline, list(policy.stages))
-            await self._cp.set_cohort_override(flag_key, rollout.stage, await self._variant(flag_key, version))
+            await self._cp.set_label_override(flag_key, rollout.stage, await self._variant(flag_key, version))
             await self._store.add_event(rollout, "started", {"stage": rollout.stage, "baseline": baseline})
         await self._apply()
         return rollout
@@ -154,7 +154,7 @@ class Governor:
                 raise GovernanceError("the rollout moved on since this request was made; it has expired")
 
             if req.to_stage != GENERAL:
-                await self._cp.set_cohort_override(rollout.flag_key, req.to_stage, await self._variant(rollout.flag_key, rollout.version))
+                await self._cp.set_label_override(rollout.flag_key, req.to_stage, await self._variant(rollout.flag_key, rollout.version))
                 rollout = await self._store.update_rollout(replace(rollout, stage=req.to_stage), reset_stage_clock=True)
             else:
                 rollout = await self._go_general(rollout, general_percent)
@@ -221,7 +221,7 @@ class Governor:
 
     async def _rollback(self, rollout: Rollout, rate: float, calls: int, policy: RolloutPolicy) -> None:
         for cohort in rollout.cohorts_reached():
-            await self._cp.set_cohort_override(rollout.flag_key, cohort, None)
+            await self._cp.set_label_override(rollout.flag_key, cohort, None)
         weights = await self._weights(rollout.flag_key)
         if weights.get(rollout.version, 0) > 0:
             weights[rollout.baseline] = weights.get(rollout.baseline, 0) + weights[rollout.version]
@@ -253,7 +253,7 @@ class Governor:
             )
         # Fully rolled out: cohort overrides are no longer needed; the candidate is the new baseline.
         for cohort in rollout.stages:
-            await self._cp.set_cohort_override(rollout.flag_key, cohort, None)
+            await self._cp.set_label_override(rollout.flag_key, cohort, None)
         rollout = await self._store.update_rollout(replace(rollout, stage=GENERAL, general_percent=100.0, status="completed"))
         await self._store.add_event(rollout, "completed", {"new_baseline": rollout.version})
         return rollout

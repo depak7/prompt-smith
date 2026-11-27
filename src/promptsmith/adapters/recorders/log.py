@@ -18,7 +18,7 @@ class LogRecorder:
             "call_id": ctx.call_id,
             "user_id": ctx.user_id,
             "agent_id": ctx.agent_id,
-            "cohort": ctx.cohort,
+            "label": ctx.label,
             "flag": res.flag_key,
             "variant": res.variant.version,
             "reason": res.reason,

@@ -136,9 +136,13 @@ class RolloutControlPlane(Protocol):
         """``weights`` maps every variant version to a percentage; they sum to 100."""
         ...
 
-    async def set_cohort_override(self, flag_key: str, cohort: str, variant: PromptVariant | None) -> None:
-        """Serve ``variant`` to every call whose cohort is ``cohort``, ignoring weights.
-        ``None`` removes the override."""
+    async def set_label_override(self, flag_key: str, label: str, variant: PromptVariant | None) -> None:
+        """Serve ``variant`` to every caller the bot labels ``label``, ignoring the split.
+        ``None`` removes the rule."""
+        ...
+
+    async def get_label_overrides(self, flag_key: str) -> dict[str, str]:
+        """Label rules on this flag: label -> version."""
         ...
 
     async def aclose(self) -> None: ...

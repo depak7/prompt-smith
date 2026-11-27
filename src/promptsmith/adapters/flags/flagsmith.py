@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from flagsmith import Flagsmith
@@ -17,7 +17,7 @@ def flagsmith_evaluator(
     *,
     environment_key: str,
     api_url: str,
-    fallback_flags: Mapping[str, Mapping[str, Any]],
+    fallback_for: Callable[[str], Mapping[str, Any] | None],
     refresh_interval_seconds: float = 10,
     request_timeout_seconds: int = 3,
 ) -> OpenFeatureEvaluator:
@@ -29,7 +29,7 @@ def flagsmith_evaluator(
         raise ValueError("Flagsmith local evaluation needs a server-side environment key (ser.…)")
 
     def default_flag_handler(feature_name: str) -> DefaultFlag:
-        payload = fallback_flags.get(feature_name)
+        payload = fallback_for(feature_name)
         return DefaultFlag(enabled=payload is not None, value=json.dumps(payload) if payload else None)
 
     client = Flagsmith(

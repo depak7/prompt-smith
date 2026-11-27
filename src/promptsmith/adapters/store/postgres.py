@@ -76,12 +76,12 @@ class PostgresStore:
     async def pin(self, context: CallContext, flag_key: str, variant: PromptVariant) -> PromptVariant:
         row = await self._pool.fetchrow(
             """
-            INSERT INTO calls (call_id, agent_id, user_id, cohort, flag_key, variant)
+            INSERT INTO calls (call_id, agent_id, user_id, label, flag_key, variant)
             VALUES ($1, $2, $3, $4, $5, $6::jsonb)
             ON CONFLICT (call_id) DO UPDATE SET last_turn_at = now()
             RETURNING variant
             """,
-            context.call_id, context.agent_id, context.user_id, context.cohort, flag_key,
+            context.call_id, context.agent_id, context.user_id, context.label, flag_key,
             json.dumps(variant.to_payload()),
         )
         return PromptVariant.from_payload(json.loads(row["variant"]))
@@ -236,7 +236,7 @@ class PostgresStore:
     async def get_call(self, call_id: str) -> dict | None:
         call = await self._pool.fetchrow(
             """
-            SELECT call_id, agent_id, user_id, cohort, flag_key, variant->>'version' AS variant, started_at,
+            SELECT call_id, agent_id, user_id, label, flag_key, variant->>'version' AS variant, started_at,
                    ended_at, end_reason, evaluated_at, passed, judged, judge_error, failures
             FROM calls WHERE call_id = $1
             """,
@@ -416,7 +416,7 @@ class PostgresStore:
     async def recent_calls(self, flag_key: str, *, failed_only: bool, limit: int) -> list[dict]:
         rows = await self._pool.fetch(
             """
-            SELECT call_id, variant->>'version' AS variant, agent_id, cohort, started_at, ended_at, passed, failures
+            SELECT call_id, variant->>'version' AS variant, agent_id, label, started_at, ended_at, passed, failures
             FROM calls
             WHERE flag_key = $1 AND evaluated_at IS NOT NULL AND (NOT $2 OR passed = false)
             ORDER BY evaluated_at DESC LIMIT $3

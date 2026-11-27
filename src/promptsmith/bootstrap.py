@@ -11,6 +11,7 @@ from promptsmith.adapters.store.postgres import PostgresStore
 from promptsmith.adapters.recorders.log import LogRecorder
 from promptsmith.adapters.signals.http_headers import HeaderSignals
 from promptsmith.config import Settings
+from promptsmith.core.agents import agent_from_flag
 from promptsmith.core.evaluation import CallEvaluator
 from promptsmith.core.governance import Governor
 from promptsmith.core.judge import LLMJudge
@@ -84,7 +85,8 @@ def build_evaluator(settings: Settings) -> FlagEvaluator:
     return flagsmith_evaluator(
         environment_key=settings.flagsmith_environment_key,
         api_url=settings.flagsmith_api_url,
-        fallback_flags={settings.prompt_flag: settings.fallback_variant},
+        # Any agent's flag that is missing from Flagsmith serves the safe fallback prompt.
+        fallback_for=lambda name: settings.fallback_variant if agent_from_flag(name) else None,
     )
 
 
@@ -119,7 +121,7 @@ def build_container(
     if store is None and settings.database_url:
         store = PostgresStore(settings.database_url)
     resolver = PinningResolver(
-        VariantResolver(evaluator, settings.prompt_flag, PromptVariant.from_payload(settings.fallback_variant)), store
+        VariantResolver(evaluator, PromptVariant.from_payload(settings.fallback_variant)), store
     )
     pipeline = ChatPipeline(resolver, llm, recorder or store or LogRecorder())
 

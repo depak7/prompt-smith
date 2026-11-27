@@ -45,7 +45,7 @@ async def test_concurrent_replicas_agree_on_one_pin(db, store):
     conn, prefix = db
     ctx = CallContext(call_id=f"{prefix}-race", agent_id="support", user_id="u1")
     variants = [PromptVariant(f"v{i}", system_prompt=f"prompt {i}") for i in range(10)]
-    results = await asyncio.gather(*(store.pin(ctx, "ps_prompt", v) for v in variants))
+    results = await asyncio.gather(*(store.pin(ctx, "agent_support", v) for v in variants))
     assert len(set(results)) == 1  # every replica got the same variant back
     row = await conn.fetchrow("SELECT agent_id, user_id, variant->>'version' AS v FROM calls WHERE call_id = $1", ctx.call_id)
     assert (row["agent_id"], row["user_id"], row["v"]) == ("support", "u1", results[0].version)
@@ -54,7 +54,7 @@ async def test_concurrent_replicas_agree_on_one_pin(db, store):
 async def test_end_explicit_and_idle(db, store):
     conn, prefix = db
     for name in ("explicit", "idle", "active"):
-        await store.pin(CallContext(call_id=f"{prefix}-{name}"), "ps_prompt", PromptVariant("v1"))
+        await store.pin(CallContext(call_id=f"{prefix}-{name}"), "agent_support", PromptVariant("v1"))
     await conn.execute("UPDATE calls SET last_turn_at = now() - interval '5 minutes' WHERE call_id = $1", f"{prefix}-idle")
 
     assert await store.end_call(f"{prefix}-explicit") is True
@@ -68,7 +68,7 @@ async def test_end_explicit_and_idle(db, store):
 async def test_gateway_records_every_turn_and_pins_across_weight_change(db, store):
     conn, prefix = db
     upstream = FakeUpstream()
-    flags = {"ps_prompt": V2}
+    flags = {"agent_support": V2}
     container = build_container(
         Settings(_env_file=None, flag_provider="none"),
         evaluator=static_evaluator(flags),
@@ -84,7 +84,7 @@ async def test_gateway_records_every_turn_and_pins_across_weight_change(db, stor
 
     r1 = await client.post("/agents/support/v1/chat/completions", json=turn("hello"), headers=headers)
     # the flag changes mid-call; this call must not notice, a new call must
-    container.pipeline.resolver._resolver._evaluator = static_evaluator({"ps_prompt": {"version": "v9", "system_prompt": "new"}})
+    container.pipeline.resolver._resolver._evaluator = static_evaluator({"agent_support": {"version": "v9", "system_prompt": "new"}})
     container.pipeline.resolver.forget(call)  # force the DB path, as a different replica would
     r2 = await client.post("/agents/support/v1/chat/completions", json=turn("what are your hours?", stream=True), headers=headers)
     other = await client.post("/agents/support/v1/chat/completions", json=turn("hi"), headers={"X-Call-Id": f"{prefix}-other"})
@@ -117,10 +117,10 @@ async def test_late_turn_reopens_idle_ended_call(db, store):
     from promptsmith.core.models import Resolution, TurnRecord
 
     ctx = CallContext(call_id=f"{prefix}-paused")
-    variant = await store.pin(ctx, "ps_prompt", PromptVariant("v1"))
+    variant = await store.pin(ctx, "agent_support", PromptVariant("v1"))
     await conn.execute("UPDATE calls SET last_turn_at = now() - interval '5 minutes' WHERE call_id = $1", ctx.call_id)
     await store.end_idle_calls(120)
-    store.record(TurnRecord(ctx, Resolution(variant, "ps_prompt", "PINNED", 1), "m", False, 200, user_text="still there?"))
+    store.record(TurnRecord(ctx, Resolution(variant, "agent_support", "PINNED", 1), "m", False, 200, user_text="still there?"))
     await store._queue.join()
     row = await conn.fetchrow("SELECT ended_at, end_reason FROM calls WHERE call_id = $1", ctx.call_id)
     assert (row["ended_at"], row["end_reason"]) == (None, None)

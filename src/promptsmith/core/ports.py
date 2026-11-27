@@ -119,6 +119,12 @@ class VariantState:
     weight: float  # percent of traffic, 0..100
 
 
+@dataclass(frozen=True, slots=True)
+class FlagInfo:
+    key: str
+    description: str = ""
+
+
 class RolloutControlPlane(Protocol):
     """Admin side of the flag system (OpenFeature only reads). The flag system is
     the single source of truth for prompt versions and weights."""
@@ -144,6 +150,12 @@ class RolloutControlPlane(Protocol):
     async def get_label_overrides(self, flag_key: str) -> dict[str, str]:
         """Label rules on this flag: label -> version."""
         ...
+
+    async def list_flags(self, prefix: str) -> list[FlagInfo]:
+        """Flags whose key starts with ``prefix``."""
+        ...
+
+    async def set_description(self, flag_key: str, description: str) -> None: ...
 
     async def aclose(self) -> None: ...
 

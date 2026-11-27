@@ -413,6 +413,33 @@ class PostgresStore:
             out[m["variant"]]["metrics"][m["name"]] = {"avg": m["avg"], "p95": m["p95"], "pass_rate": m["pass_rate"]}
         return out
 
+    async def agent_stats(self, hours: float) -> dict[str, dict]:
+        """Per flag over the last ``hours``: calls, evaluated calls, pass rate."""
+        rows = await self._pool.fetch(
+            """
+            SELECT flag_key, count(*) AS calls,
+                   count(*) FILTER (WHERE evaluated_at IS NOT NULL) AS evaluated,
+                   (avg(passed::int) FILTER (WHERE evaluated_at IS NOT NULL))::float8 AS pass_rate
+            FROM calls WHERE started_at > now() - make_interval(hours => $1)
+            GROUP BY flag_key
+            """,
+            hours,
+        )
+        return {r["flag_key"]: {"calls": r["calls"], "evaluated": r["evaluated"], "pass_rate": r["pass_rate"]} for r in rows}
+
+    async def check_pass_rates(self, flag_key: str, hours: float) -> dict[str, dict]:
+        """Per quality check (metrics with a threshold, and AI reviewer questions)."""
+        rows = await self._pool.fetch(
+            """
+            SELECT m.name, count(*) AS calls, avg(m.passed::int)::float8 AS pass_rate
+            FROM call_metrics m JOIN calls c USING (call_id)
+            WHERE c.flag_key = $1 AND c.started_at > now() - make_interval(hours => $2) AND m.passed IS NOT NULL
+            GROUP BY m.name
+            """,
+            flag_key, hours,
+        )
+        return {r["name"]: {"calls": r["calls"], "pass_rate": r["pass_rate"]} for r in rows}
+
     async def recent_calls(self, flag_key: str, *, failed_only: bool, limit: int) -> list[dict]:
         rows = await self._pool.fetch(
             """

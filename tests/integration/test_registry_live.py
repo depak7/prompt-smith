@@ -89,3 +89,14 @@ async def test_label_rules_and_version_keys(registry):
         await cp.set_label_override(flag, "staff", None)
     finally:
         ev.close()
+
+
+async def test_agents_are_listed_with_descriptions(registry):
+    reg, flag = registry
+    agent_id = flag.removeprefix("agent_")
+    await reg.create_agent(agent_id, "Books appointments", PromptVariant("v1", system_prompt="one"))
+    listed = {a.key: a.description for a in await reg.list_agents()}
+    assert listed[flag] == "Books appointments"
+    assert all(key.startswith("agent_") for key in listed)
+    await reg.control_plane.set_description(flag, "Books and moves appointments")
+    assert {a.key: a.description for a in await reg.list_agents()}[flag] == "Books and moves appointments"

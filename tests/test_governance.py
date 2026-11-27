@@ -12,19 +12,7 @@ POLICY = RolloutPolicy(steps=(5, 25, 50, 100), rollback_min_calls=4, rollback_pa
                        promote_min_calls=5, promote_pass_rate=0.8)
 
 
-class LabelControlPlane(FakeControlPlane):
-    def __init__(self):
-        super().__init__()
-        self.labels: dict[tuple[str, str], str] = {}
-
-    async def set_label_override(self, flag_key, label, variant):
-        if variant is None:
-            self.labels.pop((flag_key, label), None)
-        else:
-            self.labels[(flag_key, label)] = variant.version
-
-    async def get_label_overrides(self, flag_key):
-        return {label: v for (f, label), v in self.labels.items() if f == flag_key}
+LabelControlPlane = FakeControlPlane  # label rules are part of the fake flag system
 
 
 class MemoryRolloutStore:

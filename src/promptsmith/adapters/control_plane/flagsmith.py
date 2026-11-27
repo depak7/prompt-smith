@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 
 from promptsmith.core.models import PromptVariant
-from promptsmith.core.ports import VariantState
+from promptsmith.core.ports import FlagInfo, VariantState
 
 
 _LABEL_SEGMENT = "ps_label_"
@@ -184,6 +184,23 @@ class FlagsmithControlPlane:
             "feature_state_value": {"type": "unicode", "string_value": json.dumps(variant.to_payload())},
             "multivariate_feature_state_values": [],  # no split inside the label: everyone gets this version
         })
+
+    async def list_flags(self, prefix: str) -> list[FlagInfo]:
+        out: list[FlagInfo] = []
+        page_no = 1
+        while True:
+            page = await self._call("GET", f"/projects/{self._project}/features/",
+                                    params={"search": prefix, "page_size": 100, "page": page_no})
+            out += [FlagInfo(f["name"], f.get("description") or "") for f in page["results"] if f["name"].startswith(prefix)]
+            if not page.get("next"):
+                return sorted(out, key=lambda f: f.key)
+            page_no += 1
+
+    async def set_description(self, flag_key: str, description: str) -> None:
+        feature = await self._feature(flag_key)
+        if feature is None:
+            raise LookupError(f"flag {flag_key!r} does not exist in Flagsmith")
+        await self._call("PATCH", f"/projects/{self._project}/features/{feature['id']}/", json={"description": description})
 
     async def get_label_overrides(self, flag_key: str) -> dict[str, str]:
         feature = await self._feature(flag_key)

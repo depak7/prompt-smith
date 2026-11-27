@@ -12,9 +12,9 @@ import uuid
 
 from openai import OpenAI
 
-client = OpenAI(base_url="http://localhost:8080/agents/support/v1", api_key="unused-or-your-key")
+client = OpenAI(base_url="http://localhost:8080/agents/appointments/v1", api_key="unused-or-your-key")
 call_id = f"call-{uuid.uuid4().hex[:8]}"  # one id per phone call: pins the prompt variant for the whole call
-headers = {"X-Call-Id": call_id, "X-User-Id": "caller-42", "X-Cohort": "internal"}
+headers = {"X-Call-Id": call_id, "X-User-Id": "caller-42"}  # optional: "X-Label": "vip"
 
 for text in ["Hi, what time do you open?", "And on Sundays?"]:
     raw = client.chat.completions.with_raw_response.create(

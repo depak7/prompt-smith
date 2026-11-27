@@ -58,12 +58,14 @@ echo "==> building and starting PromptSmith (2 replicas)"
 compose up -d --wait --build promptsmith
 ADMIN_KEY="$(grep '^PROMPTSMITH_ADMIN_API_KEY=' .env | cut -d= -f2)"
 
-echo "==> seeding prompt flag ps_prompt (skipped if it already has versions)"
+echo "==> adding a starter agent 'default' (skipped if it exists)"
 auth=(-H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: application/json")
-if [ "$(curl -sf "${auth[@]}" "$GATEWAY_URL/admin/flags/ps_prompt/versions")" = "[]" ]; then
-  curl -sf "${auth[@]}" -X PUT "$GATEWAY_URL/admin/flags/ps_prompt/versions/v1" \
-    -d '{"system_prompt": "You are a friendly voice agent. Reply in one or two short spoken sentences. Never use markdown, lists or links."}' >/dev/null
-  curl -sf "${auth[@]}" -X PUT "$GATEWAY_URL/admin/flags/ps_prompt/eval-config" -d '{"thresholds": [
+# "default" serves bots that call /v1 without naming an agent.
+if [ "$(curl -s -o /dev/null -w '%{http_code}' "${auth[@]}" "$GATEWAY_URL/admin/agents/default")" = "404" ]; then
+  curl -sf "${auth[@]}" -X POST "$GATEWAY_URL/admin/agents" -d '{"id": "default",
+      "description": "Used when a bot calls /v1 without naming an agent",
+      "system_prompt": "You are a friendly voice agent. Reply in one or two short spoken sentences. Never use markdown, lists or links."}' >/dev/null
+  curl -sf "${auth[@]}" -X PUT "$GATEWAY_URL/admin/agents/default/checks" -d '{"thresholds": [
       {"metric": "ttft_p95_ms", "op": ">", "value": 1500},
       {"metric": "error_turns", "op": ">", "value": 0},
       {"metric": "unspeakable_turns", "op": ">", "value": 0}]}' >/dev/null

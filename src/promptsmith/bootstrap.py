@@ -62,7 +62,7 @@ class Container:
 
     async def aclose(self) -> None:
         if self.governor:
-            self.governor.stop()
+            self.governor.stop_loop()
         if self.call_evaluator:
             self.call_evaluator.stop()
         if self.store:

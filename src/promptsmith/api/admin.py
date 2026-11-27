@@ -14,10 +14,11 @@ Dashboard:
     GET  /admin/flags/{flag_key}/metrics?hours=24     per-variant pass rate and metrics
     GET  /admin/flags/{flag_key}/calls?failed=true    recent evaluated calls
 Rollouts (Postgres + flag system):
-    POST /admin/flags/{flag_key}/rollouts             {"version": "v2"}: start at the first cohort
+    POST /admin/flags/{flag_key}/rollouts             {"version": "v2"}: give it the first step's share of callers
+    POST /admin/flags/{flag_key}/rollouts/stop        stop: its callers go back to the trusted version
     GET  /admin/flags/{flag_key}/rollouts             recent rollouts with their audit trail
     GET  /admin/promotions?status=pending             promotion requests waiting for sign-off
-    POST /admin/promotions/{id}/approve               {"general_percent": 25} when going general
+    POST /admin/promotions/{id}/approve               grow to the next step
     POST /admin/promotions/{id}/reject
 """
 
@@ -71,20 +72,18 @@ class ThresholdBody(BaseModel):
 
 
 class RolloutPolicyBody(BaseModel):
-    stages: list[str] = ["internal", "beta_users"]  # cohorts, in order, before general traffic
+    steps: list[float] = [5, 25, 50, 100]  # share of callers at each step
     rollback_min_calls: int = Field(default=20, ge=1)
     rollback_pass_rate: float = Field(default=0.80, ge=0, le=1)
     promote_min_calls: int = Field(default=50, ge=1)
     promote_pass_rate: float = Field(default=0.95, ge=0, le=1)
 
-    @field_validator("stages")
+    @field_validator("steps")
     @classmethod
-    def _cohorts(cls, stages: list[str]) -> list[str]:
-        if not stages or len(set(stages)) != len(stages) or "general" in stages:
-            raise ValueError("stages must be one or more unique cohort names (not 'general')")
-        if any(not s or not s.replace("_", "").isalnum() for s in stages):
-            raise ValueError("cohort names may contain letters, digits and underscores only")
-        return stages
+    def _increasing_to_100(cls, steps: list[float]) -> list[float]:
+        if not steps or steps[-1] != 100 or any(not 0 < s <= 100 for s in steps) or steps != sorted(set(steps)):
+            raise ValueError("steps must be increasing percentages between 0 and 100, ending at 100")
+        return steps
 
 
 class EvalConfigBody(BaseModel):
@@ -103,10 +102,6 @@ class EvalConfigBody(BaseModel):
 
 class StartRolloutBody(BaseModel):
     version: str
-
-
-class ApproveBody(BaseModel):
-    general_percent: float | None = Field(default=None, gt=0, le=100)
 
 
 # ------------------------------------------------------------------ helpers
@@ -191,7 +186,7 @@ async def get_eval_config(flag_key: str, container: Container = Depends(_admin))
         judge_sample_percent=config.judge_sample_percent,
         criteria=[CriterionBody(key=c.key, question=c.question) for c in config.criteria],
         thresholds=[ThresholdBody(metric=t.metric, op=t.op, value=t.value) for t in config.thresholds],
-        rollout=RolloutPolicyBody(**{**asdict(policy), "stages": list(policy.stages)}),
+        rollout=RolloutPolicyBody(**{**asdict(policy), "steps": list(policy.steps)}),
     ).model_dump()
 
 
@@ -217,7 +212,13 @@ async def get_call(call_id: str, container: Container = Depends(_admin)) -> dict
 @router.post("/admin/flags/{flag_key}/rollouts")
 async def start_rollout(flag_key: str, body: StartRolloutBody, container: Container = Depends(_admin)) -> dict:
     rollout = await _run(_governor(container).start_rollout(flag_key, body.version))
-    return {"id": rollout.id, "version": rollout.version, "baseline": rollout.baseline, "stage": rollout.stage}
+    return {"id": rollout.id, "version": rollout.version, "trusted": rollout.trusted, "percent": rollout.percent}
+
+
+@router.post("/admin/flags/{flag_key}/rollouts/stop")
+async def stop_rollout(flag_key: str, container: Container = Depends(_admin)) -> dict:
+    rollout = await _run(_governor(container).stop(flag_key))
+    return {"id": rollout.id, "version": rollout.version, "status": rollout.status}
 
 
 @router.get("/admin/flags/{flag_key}/rollouts")
@@ -233,9 +234,9 @@ async def list_promotions(
 
 
 @router.post("/admin/promotions/{request_id}/approve")
-async def approve_promotion(request_id: int, body: ApproveBody | None = None, container: Container = Depends(_admin)) -> dict:
-    rollout = await _run(_governor(container).approve(request_id, body.general_percent if body else None))
-    return {"id": rollout.id, "stage": rollout.stage, "general_percent": rollout.general_percent, "status": rollout.status}
+async def approve_promotion(request_id: int, container: Container = Depends(_admin)) -> dict:
+    rollout = await _run(_governor(container).approve(request_id))
+    return {"id": rollout.id, "percent": rollout.percent, "status": rollout.status}
 
 
 @router.post("/admin/promotions/{request_id}/reject")

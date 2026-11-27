@@ -1,15 +1,14 @@
-"""Asymmetric rollout governance.
+"""Percentage canary rollouts with asymmetric governance.
 
-A rollout moves one candidate variant of a flag through cohort stages
-(e.g. internal -> beta_users) and then into general traffic:
+A rollout gives one new version of an agent a growing share of that agent's
+callers, one step at a time (e.g. 5% -> 25% -> 50% -> 100%). The trusted version
+keeps the rest.
 
-- Rollback is automatic: if the candidate's rolling pass rate drops below the
-  flag's bar, its cohort overrides are removed and its general traffic goes back
-  to the baseline. The baseline is never rolled back.
-- Expansion needs a human: when the candidate keeps passing, a promotion request
-  is queued; only an approval moves it to the next stage. Going general, the
-  approver picks the % of general traffic; at 100% the candidate becomes the
-  new baseline.
+- Stepping back is automatic: if the new version's pass rate drops below the
+  agent's bar, its share goes back to the trusted version at once.
+- Growing needs a human: when the new version keeps passing, an approval request
+  for the next step is queued; only an approval applies it. At 100% the new
+  version becomes the trusted version.
 """
 
 from __future__ import annotations
@@ -26,8 +25,6 @@ from promptsmith.core.ports import RolloutControlPlane
 
 log = logging.getLogger(__name__)
 
-GENERAL = "general"
-
 
 class GovernanceError(ValueError):
     """Invalid request (maps to HTTP 4xx)."""
@@ -35,36 +32,27 @@ class GovernanceError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class RolloutPolicy:
-    stages: Sequence[str] = ("internal", "beta_users")  # cohorts before general traffic
+    steps: Sequence[float] = (5, 25, 50, 100)  # share of callers at each step; ends at 100
     rollback_min_calls: int = 20
-    rollback_pass_rate: float = 0.80  # roll back below this
+    rollback_pass_rate: float = 0.80  # step back below this
     promote_min_calls: int = 50
-    promote_pass_rate: float = 0.95  # ask for promotion at or above this
+    promote_pass_rate: float = 0.95  # ask to grow at or above this
 
 
 @dataclass(frozen=True, slots=True)
 class Rollout:
     id: int
     flag_key: str
-    version: str
-    baseline: str
-    stages: Sequence[str]
-    stage: str  # a cohort from ``stages``, or GENERAL
-    general_percent: float
+    version: str  # the new version being rolled out
+    trusted: str  # the version that keeps the rest of the callers
+    steps: Sequence[float]
+    percent: float  # current share of callers on the new version
     status: str  # active | rolled_back | completed
     started_at: datetime
-    stage_started_at: datetime
+    step_started_at: datetime
 
-    def next_stage(self) -> str:
-        if self.stage == GENERAL:
-            return GENERAL
-        i = list(self.stages).index(self.stage)
-        return self.stages[i + 1] if i + 1 < len(self.stages) else GENERAL
-
-    def cohorts_reached(self) -> list[str]:
-        if self.stage == GENERAL:
-            return list(self.stages)
-        return list(self.stages[: list(self.stages).index(self.stage) + 1])
+    def next_percent(self) -> float | None:
+        return next((s for s in self.steps if s > self.percent), None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,8 +61,8 @@ class PromotionRequest:
     rollout_id: int
     flag_key: str
     version: str
-    from_stage: str
-    to_stage: str
+    from_percent: float
+    to_percent: float
     pass_rate: float
     calls: int
     status: str  # pending | approved | rejected | expired
@@ -94,19 +82,19 @@ class RolloutStore(Protocol):
 
     async def active_rollout(self, flag_key: str) -> Rollout | None: ...
 
-    async def create_rollout(self, flag_key: str, version: str, baseline: str, stages: Sequence[str]) -> Rollout: ...
+    async def create_rollout(self, flag_key: str, version: str, trusted: str, steps: Sequence[float], percent: float) -> Rollout: ...
 
-    async def update_rollout(self, rollout: Rollout, *, reset_stage_clock: bool = False) -> Rollout: ...
+    async def update_rollout(self, rollout: Rollout, *, reset_step_clock: bool = False) -> Rollout: ...
 
     async def recent_results(self, flag_key: str, version: str, since: datetime, limit: int) -> list[bool]:
-        """Pass/fail of the newest evaluated calls of this variant started since ``since``."""
+        """Pass/fail of the newest evaluated calls of this version started since ``since``."""
         ...
 
     async def pending_request(self, rollout_id: int) -> PromotionRequest | None: ...
 
     async def get_request(self, request_id: int) -> PromotionRequest | None: ...
 
-    async def create_request(self, rollout: Rollout, to_stage: str, pass_rate: float, calls: int) -> PromotionRequest: ...
+    async def create_request(self, rollout: Rollout, to_percent: float, pass_rate: float, calls: int) -> PromotionRequest: ...
 
     async def set_request_status(self, request_id: int, status: str) -> None: ...
 
@@ -125,43 +113,38 @@ class Governor:
 
     async def start_rollout(self, flag_key: str, version: str) -> Rollout:
         policy = await self._store.get_policy(flag_key)
-        if not policy.stages:
-            raise GovernanceError("no cohort stages configured for this flag")
+        first = policy.steps[0]
         async with self._store.flag_lock(flag_key):
             if active := await self._store.active_rollout(flag_key):
-                raise GovernanceError(f"rollout of {active.version!r} is already active on this flag")
+                raise GovernanceError(f"{active.version} is already being rolled out; finish or stop it first")
             weights = await self._weights(flag_key)
             if version not in weights:
                 raise GovernanceError(f"unknown version {version!r}")
             if weights[version] > 0:
-                raise GovernanceError(f"{version!r} already serves {weights[version]:g}% of general traffic")
-            baseline = max(weights, key=weights.get)  # the trusted prompt: most general traffic
-            if baseline == version:
-                raise GovernanceError(f"{version!r} is the baseline")
-            rollout = await self._store.create_rollout(flag_key, version, baseline, list(policy.stages))
-            await self._cp.set_label_override(flag_key, rollout.stage, await self._variant(flag_key, version))
-            await self._store.add_event(rollout, "started", {"stage": rollout.stage, "baseline": baseline})
+                raise GovernanceError(f"{version} already reaches {weights[version]:g}% of callers")
+            trusted = max(weights, key=weights.get)  # the version most callers hear today
+            if weights[trusted] < first:
+                raise GovernanceError(f"{trusted} only has {weights[trusted]:g}% of callers to share")
+            weights[version], weights[trusted] = first, weights[trusted] - first
+            await self._cp.set_weights(flag_key, weights)
+            rollout = await self._store.create_rollout(flag_key, version, trusted, list(policy.steps), first)
+            await self._store.add_event(rollout, "started", {"percent": first, "trusted": trusted})
         await self._apply()
         return rollout
 
-    async def approve(self, request_id: int, general_percent: float | None = None) -> Rollout:
+    async def approve(self, request_id: int) -> Rollout:
         req = await self._get_pending(request_id)
         async with self._store.flag_lock(req.flag_key):
             req = await self._get_pending(request_id)  # re-check under the lock
             rollout = await self._store.get_rollout(req.rollout_id)
-            if rollout is None or rollout.status != "active" or rollout.stage != req.from_stage:
+            if rollout is None or rollout.status != "active" or rollout.percent != req.from_percent:
                 await self._store.set_request_status(req.id, "expired")
-                raise GovernanceError("the rollout moved on since this request was made; it has expired")
-
-            if req.to_stage != GENERAL:
-                await self._cp.set_label_override(rollout.flag_key, req.to_stage, await self._variant(rollout.flag_key, rollout.version))
-                rollout = await self._store.update_rollout(replace(rollout, stage=req.to_stage), reset_stage_clock=True)
-            else:
-                rollout = await self._go_general(rollout, general_percent)
+                raise GovernanceError("the rollout changed since this request was made; it has expired")
+            rollout = await self._move_to(rollout, req.to_percent)
             await self._store.set_request_status(req.id, "approved")
-            await self._store.add_event(rollout, "promoted", {
-                "request_id": req.id, "to_stage": req.to_stage, "general_percent": rollout.general_percent,
-            })
+            await self._store.add_event(rollout, "grown", {"request_id": req.id, "percent": req.to_percent})
+            if rollout.status == "completed":
+                await self._store.add_event(rollout, "completed", {"trusted": rollout.version})
         await self._apply()
         return rollout
 
@@ -172,20 +155,30 @@ class Governor:
             await self._store.set_request_status(req.id, "rejected")
             if rollout := await self._store.get_rollout(req.rollout_id):
                 # Restart the evidence window so the same calls don't immediately re-request.
-                await self._store.update_rollout(rollout, reset_stage_clock=True)
-                await self._store.add_event(rollout, "promotion_rejected", {"request_id": req.id})
+                await self._store.update_rollout(rollout, reset_step_clock=True)
+                await self._store.add_event(rollout, "not_yet", {"request_id": req.id, "percent": req.to_percent})
+
+    async def stop(self, flag_key: str) -> Rollout:
+        """A human stops the rollout: same effect as an automatic step back."""
+        async with self._store.flag_lock(flag_key):
+            rollout = await self._store.active_rollout(flag_key)
+            if rollout is None:
+                raise GovernanceError("nothing is being rolled out")
+            rollout = await self._step_back(rollout, "stopped", {})
+        await self._apply()
+        return rollout
 
     # ----------------------------------------------------------------- governor
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._loop())
 
-    def stop(self) -> None:
+    def stop_loop(self) -> None:
         if self._task:
             self._task.cancel()
 
     async def tick(self) -> None:
-        """Check every active rollout once: roll back failures, request promotions."""
+        """Check every active rollout once: step back on failure, ask to grow on success."""
         changed = False
         for rollout in await self._store.active_rollouts():
             try:
@@ -204,78 +197,59 @@ class Governor:
             rollout.flag_key, rollout.version, rollout.started_at, policy.rollback_min_calls
         )
         if len(recent) >= policy.rollback_min_calls and _rate(recent) < policy.rollback_pass_rate:
-            await self._rollback(rollout, _rate(recent), len(recent), policy)
+            await self._step_back(rollout, "stepped_back", {
+                "pass_rate": round(_rate(recent), 3), "calls": len(recent), "bar": policy.rollback_pass_rate,
+            })
             return True
 
-        if await self._store.pending_request(rollout.id):
+        target = rollout.next_percent()
+        if target is None or await self._store.pending_request(rollout.id):
             return False
         evidence = await self._store.recent_results(
-            rollout.flag_key, rollout.version, rollout.stage_started_at, policy.promote_min_calls
+            rollout.flag_key, rollout.version, rollout.step_started_at, policy.promote_min_calls
         )
         if len(evidence) >= policy.promote_min_calls and _rate(evidence) >= policy.promote_pass_rate:
-            req = await self._store.create_request(rollout, rollout.next_stage(), _rate(evidence), len(evidence))
-            await self._store.add_event(rollout, "promotion_requested", {
-                "request_id": req.id, "to_stage": req.to_stage, "pass_rate": req.pass_rate, "calls": req.calls,
+            req = await self._store.create_request(rollout, target, _rate(evidence), len(evidence))
+            await self._store.add_event(rollout, "ready", {
+                "request_id": req.id, "percent": target, "pass_rate": round(req.pass_rate, 3), "calls": req.calls,
             })
         return False
 
-    async def _rollback(self, rollout: Rollout, rate: float, calls: int, policy: RolloutPolicy) -> None:
-        for cohort in rollout.cohorts_reached():
-            await self._cp.set_label_override(rollout.flag_key, cohort, None)
+    # ------------------------------------------------------------------ helpers
+
+    async def _move_to(self, rollout: Rollout, percent: float) -> Rollout:
+        weights = await self._weights(rollout.flag_key)
+        movable = weights.get(rollout.trusted, 0) + weights.get(rollout.version, 0)
+        if percent > movable + 0.01:
+            raise GovernanceError(f"only {movable:g}% of callers can move; other versions hold the rest")
+        weights[rollout.version], weights[rollout.trusted] = percent, movable - percent
+        await self._cp.set_weights(rollout.flag_key, weights)
+        status = "completed" if percent >= 100 else "active"
+        return await self._store.update_rollout(replace(rollout, percent=percent, status=status), reset_step_clock=True)
+
+    async def _step_back(self, rollout: Rollout, event: str, detail: dict) -> Rollout:
         weights = await self._weights(rollout.flag_key)
         if weights.get(rollout.version, 0) > 0:
-            weights[rollout.baseline] = weights.get(rollout.baseline, 0) + weights[rollout.version]
+            weights[rollout.trusted] = weights.get(rollout.trusted, 0) + weights[rollout.version]
             weights[rollout.version] = 0.0
             await self._cp.set_weights(rollout.flag_key, weights)
         if pending := await self._store.pending_request(rollout.id):
             await self._store.set_request_status(pending.id, "expired")
-        rollout = await self._store.update_rollout(replace(rollout, status="rolled_back", general_percent=0.0))
-        await self._store.add_event(rollout, "rolled_back", {
-            "pass_rate": round(rate, 3), "calls": calls, "threshold": policy.rollback_pass_rate,
-            "traffic_to": rollout.baseline,
-        })
-        log.warning("rolled back %s on %s: pass rate %.0f%% over %d calls",
-                    rollout.version, rollout.flag_key, rate * 100, calls)
-
-    async def _go_general(self, rollout: Rollout, percent: float | None) -> Rollout:
-        if percent is None or not 0 < percent <= 100:
-            raise GovernanceError("going general needs general_percent between 0 and 100")
-        weights = await self._weights(rollout.flag_key)
-        movable = weights.get(rollout.baseline, 0) + weights.get(rollout.version, 0)
-        if percent > movable + 0.01:
-            raise GovernanceError(f"only {movable:g}% can move (baseline + candidate); other variants hold the rest")
-        weights[rollout.version] = percent
-        weights[rollout.baseline] = movable - percent
-        await self._cp.set_weights(rollout.flag_key, weights)
-        if percent < 100:
-            return await self._store.update_rollout(
-                replace(rollout, stage=GENERAL, general_percent=percent), reset_stage_clock=True
-            )
-        # Fully rolled out: cohort overrides are no longer needed; the candidate is the new baseline.
-        for cohort in rollout.stages:
-            await self._cp.set_label_override(rollout.flag_key, cohort, None)
-        rollout = await self._store.update_rollout(replace(rollout, stage=GENERAL, general_percent=100.0, status="completed"))
-        await self._store.add_event(rollout, "completed", {"new_baseline": rollout.version})
+        rollout = await self._store.update_rollout(replace(rollout, status="rolled_back", percent=0.0))
+        await self._store.add_event(rollout, event, {**detail, "callers_back_to": rollout.trusted})
+        log.warning("rollout of %s on %s ended (%s): %s", rollout.version, rollout.flag_key, event, detail)
         return rollout
-
-    # ------------------------------------------------------------------ helpers
 
     async def _get_pending(self, request_id: int) -> PromotionRequest:
         req = await self._store.get_request(request_id)
         if req is None:
-            raise GovernanceError(f"unknown promotion request {request_id}")
+            raise GovernanceError(f"unknown approval request {request_id}")
         if req.status != "pending":
-            raise GovernanceError(f"promotion request {request_id} is already {req.status}")
+            raise GovernanceError(f"approval request {request_id} is already {req.status}")
         return req
 
     async def _weights(self, flag_key: str) -> dict[str, float]:
         return {s.variant.version: s.weight for s in await self._cp.get_variants(flag_key)}
-
-    async def _variant(self, flag_key: str, version: str):
-        for state in await self._cp.get_variants(flag_key):
-            if state.variant.version == version:
-                return state.variant
-        raise GovernanceError(f"unknown version {version!r}")
 
     async def _apply(self) -> None:
         await asyncio.to_thread(self._refresh)
@@ -291,4 +265,3 @@ class Governor:
 
 def _rate(results: Sequence[bool]) -> float:
     return sum(results) / len(results)
-

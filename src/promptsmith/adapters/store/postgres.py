@@ -274,13 +274,13 @@ class PostgresStore:
 
     @staticmethod
     def _rollout(row) -> Rollout:
-        return Rollout(row["id"], row["flag_key"], row["version"], row["baseline"], tuple(row["stages"]), row["stage"],
-                       row["general_percent"], row["status"], row["started_at"], row["stage_started_at"])
+        return Rollout(row["id"], row["flag_key"], row["version"], row["trusted"], tuple(row["steps"]), row["percent"],
+                       row["status"], row["started_at"], row["step_started_at"])
 
     @staticmethod
     def _request(row) -> PromotionRequest:
-        return PromotionRequest(row["id"], row["rollout_id"], row["flag_key"], row["version"], row["from_stage"],
-                                row["to_stage"], row["pass_rate"], row["calls"], row["status"], row["created_at"])
+        return PromotionRequest(row["id"], row["rollout_id"], row["flag_key"], row["version"], row["from_percent"],
+                                row["to_percent"], row["pass_rate"], row["calls"], row["status"], row["created_at"])
 
     async def active_rollouts(self) -> list[Rollout]:
         return [self._rollout(r) for r in await self._pool.fetch("SELECT * FROM rollouts WHERE status = 'active'")]
@@ -293,24 +293,24 @@ class PostgresStore:
         row = await self._pool.fetchrow("SELECT * FROM rollouts WHERE flag_key = $1 AND status = 'active'", flag_key)
         return self._rollout(row) if row else None
 
-    async def create_rollout(self, flag_key: str, version: str, baseline: str, stages: Sequence[str]) -> Rollout:
+    async def create_rollout(self, flag_key: str, version: str, trusted: str, steps: Sequence[float], percent: float) -> Rollout:
         row = await self._pool.fetchrow(
             """
-            INSERT INTO rollouts (flag_key, version, baseline, stages, stage, status)
+            INSERT INTO rollouts (flag_key, version, trusted, steps, percent, status)
             VALUES ($1, $2, $3, $4, $5, 'active') RETURNING *
             """,
-            flag_key, version, baseline, list(stages), stages[0],
+            flag_key, version, trusted, list(steps), percent,
         )
         return self._rollout(row)
 
-    async def update_rollout(self, rollout: Rollout, *, reset_stage_clock: bool = False) -> Rollout:
+    async def update_rollout(self, rollout: Rollout, *, reset_step_clock: bool = False) -> Rollout:
         row = await self._pool.fetchrow(
             """
-            UPDATE rollouts SET stage = $2, general_percent = $3, status = $4, updated_at = now(),
-                stage_started_at = CASE WHEN $5 THEN now() ELSE stage_started_at END
+            UPDATE rollouts SET percent = $2, status = $3, updated_at = now(),
+                step_started_at = CASE WHEN $4 THEN now() ELSE step_started_at END
             WHERE id = $1 RETURNING *
             """,
-            rollout.id, rollout.stage, rollout.general_percent, rollout.status, reset_stage_clock,
+            rollout.id, rollout.percent, rollout.status, reset_step_clock,
         )
         return self._rollout(row)
 
@@ -335,13 +335,13 @@ class PostgresStore:
         row = await self._pool.fetchrow("SELECT * FROM promotion_requests WHERE id = $1", request_id)
         return self._request(row) if row else None
 
-    async def create_request(self, rollout: Rollout, to_stage: str, pass_rate: float, calls: int) -> PromotionRequest:
+    async def create_request(self, rollout: Rollout, to_percent: float, pass_rate: float, calls: int) -> PromotionRequest:
         row = await self._pool.fetchrow(
             """
-            INSERT INTO promotion_requests (rollout_id, flag_key, version, from_stage, to_stage, pass_rate, calls, status)
+            INSERT INTO promotion_requests (rollout_id, flag_key, version, from_percent, to_percent, pass_rate, calls, status)
             VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending') RETURNING *
             """,
-            rollout.id, rollout.flag_key, rollout.version, rollout.stage, to_stage, pass_rate, calls,
+            rollout.id, rollout.flag_key, rollout.version, rollout.percent, to_percent, pass_rate, calls,
         )
         return self._request(row)
 
@@ -367,8 +367,8 @@ class PostgresStore:
         )
         out = []
         for r in rollouts:
-            item = {k: r[k] for k in ("id", "version", "baseline", "stages", "stage", "general_percent", "status",
-                                      "started_at", "stage_started_at")}
+            item = {k: r[k] for k in ("id", "version", "trusted", "steps", "percent", "status",
+                                      "started_at", "step_started_at")}
             item["events"] = [{"event": e["event"], "detail": json.loads(e["detail"]), "at": e["created_at"]}
                               for e in events if e["rollout_id"] == r["id"]]
             out.append(item)

@@ -103,7 +103,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .hear { display: grid; grid-template-columns: repeat(50, 1fr); gap: 3px; margin: 18px 0 12px; }
 .hear i { aspect-ratio: 1; border-radius: 2px; display: block; transition: background-color .3s ease-in-out; }
 .legend { display: flex; gap: 8px 18px; flex-wrap: wrap; font-size: 13.5px; }
-.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.legend > span { display: inline-flex; align-items: center; gap: 6px; }
 .sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: none; }
 .legend .pct { font: 500 13px var(--mono); }
 .rules { margin: 18px 0 0; padding: 14px 0 0; border-top: 1px solid var(--line); display: grid; gap: 10px; }

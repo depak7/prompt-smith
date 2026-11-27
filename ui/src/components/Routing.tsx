@@ -34,8 +34,8 @@ export function HearGrid({ agent, colors }: { agent: AgentOverview; colors: Reco
           <span key={v.version}>
             <i className="sw" style={{ background: colors[v.version] }} />
             {v.version}
-            {v.version === agent.trusted && <span className="muted">· trusted</span>}
-            {rollout?.version === v.version && <span className="muted">· being tried</span>}
+            {v.version === agent.trusted && <span className="muted">{"\u00b7\u00a0trusted"}</span>}
+            {rollout?.version === v.version && <span className="muted">{"\u00b7\u00a0being tried"}</span>}
             <span className="pct">{share(v.share)}</span>
           </span>
         ))}

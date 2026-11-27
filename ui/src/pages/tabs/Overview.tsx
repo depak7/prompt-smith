@@ -23,6 +23,15 @@ export function OverviewTab({ agent, colors, reload }: TabProps) {
         {agent.approval && (
           <ApprovalCard agent={agent} approval={agent.approval} rollbackBar={rules.data?.rollout.rollback_pass_rate} onDone={reload} />
         )}
+        {agent.calls === 0 ? (
+          <section className="card">
+            <h3>Connect this agent's bot</h3>
+            <p className="sub">Nothing has called {agent.endpoint} yet. Point the bot's language model address here; its calls show up within seconds.</p>
+            <div className="btn-row" style={{ marginTop: 14 }}>
+              <Link to={`/agents/${agent.id}/connect`} className="btn primary">See how to connect</Link>
+            </div>
+          </section>
+        ) : (
         <section className="card">
           <h3>Recent problems</h3>
           <p className="sub">The latest calls that failed a check.</p>
@@ -44,6 +53,7 @@ export function OverviewTab({ agent, colors, reload }: TabProps) {
               </table>
             )}
         </section>
+        )}
       </div>
     </div>
   );

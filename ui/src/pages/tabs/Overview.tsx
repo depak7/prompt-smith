@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api, type Check } from "../../api";
 import { HearGrid, RoutingRules } from "../../components/Routing";
 import { ApprovalCard } from "../../components/RolloutParts";
@@ -8,6 +8,8 @@ import type { TabProps } from "../Agent";
 
 export function OverviewTab({ agent, colors, reload }: TabProps) {
   const rules = useResource(() => api.checks(agent.id), [agent.id]);
+  const navigate = useNavigate();
+  const openCall = (id: string) => navigate(`/agents/${agent.id}/calls?call=${encodeURIComponent(id)}`);
   return (
     <div className="grid-2">
       <div className="stack">
@@ -42,7 +44,7 @@ export function OverviewTab({ agent, colors, reload }: TabProps) {
                 <thead><tr><th>Call</th><th>Version</th><th>Why</th></tr></thead>
                 <tbody>
                   {agent.problems.map((c) => (
-                    <tr key={c.call_id}>
+                    <tr key={c.call_id} className="clickable" onClick={() => openCall(c.call_id)}>
                       <td className="mono"><Link to={`/agents/${agent.id}/calls?call=${encodeURIComponent(c.call_id)}`}>{shortId(c.call_id)}</Link>
                         <div className="muted small">{when(c.ended_at)}</div></td>
                       <td><span className="vchip"><i className="sw" style={{ background: colors[c.variant] ?? "var(--line-strong)" }} />{c.variant}</span></td>

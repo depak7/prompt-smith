@@ -68,6 +68,7 @@
 | `--ok` / `--ok-soft` | `#2E7D4F` / `#E5F1E9` | `#5DB585` / `#1B2A21` | healthy, passed |
 | `--warn` / `--warn-soft` | `#B7791F` / `#F7EEDC` | `#D9A54B` / `#2D2617` | needs attention, needs approval |
 | `--bad` / `--bad-soft` | `#B42318` / `#F8E4E1` | `#EF7A6C` / `#321C19` | failing, failed call |
+| `--ok-ink` / `--warn-ink` | `#276B43` / `#8C5B10` | same as `--ok` / `--warn` | status colours for **small text** (labels, tags, eyebrows); `--ok`/`--warn` stay for dots, bars and fills |
 
 - **Version colors:** `--v1` `#0F6E6E`, `--v2` `#C98A2E`, `--v3` `#56627A`, `--v4` `#B5566A`. Dark: `#4FB3B0`, `#D9A54B`, `#8E9AB3`, `#D9849A`. A version keeps its color everywhere: grid, legends, chips, tables.
 - **Health thresholds for color:** pass rate ≥ 90% is ok, 75–90% is warn, below 75% is bad. The agent's own rollback bar overrides this when set.
@@ -109,5 +110,6 @@
 | 2026-11-27 | Teal accent, warm neutrals | Calm and trustworthy, unlike the category's purple, blue or neon. |
 | 2026-11-27 | "Who hears what" grid replaces weights tables | Makes routing and rollouts obvious; shares of callers, not weights. |
 | 2026-11-27 | Plain-words glossary | The user's requirement: "the product should explain itself". |
+| 2026-11-28 | Added `--ok-ink` / `--warn-ink` for small text | /design-review: light-mode amber text was 3.37:1 (fails WCAG AA 4.5:1); fills keep the original hues. |
 
 Approved preview: `~/.gstack/projects/depak7-prompt-smith/designs/design-system-20261127/preview.html`

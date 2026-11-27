@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from importlib.resources import files
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 
 from promptsmith import __version__
 from promptsmith.api.admin import router as admin_router
@@ -35,12 +37,21 @@ def create_app(container: Container | None = None) -> FastAPI:
     app.include_router(openai_router)
     app.include_router(admin_router)
 
-    dashboard = files("promptsmith.ui").joinpath("index.html").read_text()
+    # The dashboard: a static single-page app (built from ui/) that talks to the admin API.
+    # Every /ui/... path returns the app so links like /ui/agents/billing/rollout work.
+    dist = Path(str(files("promptsmith.ui").joinpath("dist")))
+    if (dist / "index.html").is_file():
+        app.mount("/ui/assets", StaticFiles(directory=dist / "assets"), name="ui-assets")
+        index_html = (dist / "index.html").read_text()
 
-    @app.get("/ui", response_class=HTMLResponse, include_in_schema=False)
-    async def ui() -> str:
-        # Static page; everything it shows comes from the admin API with the admin key.
-        return dashboard
+        @app.get("/ui", response_class=HTMLResponse, include_in_schema=False)
+        @app.get("/ui/{path:path}", response_class=HTMLResponse, include_in_schema=False)
+        async def ui(path: str = "") -> str:
+            return index_html
+    else:
+        @app.get("/ui", response_class=HTMLResponse, include_in_schema=False)
+        async def ui_missing() -> str:
+            return "<p>The dashboard isn't built. Run <code>npm ci && npm run build</code> in <code>ui/</code>, or use the Docker image.</p>"
 
     @app.get("/healthz")
     async def healthz() -> dict:

@@ -7,3 +7,5 @@
 deploy/.env
 tests
 examples
+ui/node_modules
+src/promptsmith/ui/dist

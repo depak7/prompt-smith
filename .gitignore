@@ -14,3 +14,5 @@ wheels/
 .pytest_cache/
 .gstack/
 deploy/.env
+ui/node_modules/
+src/promptsmith/ui/dist/

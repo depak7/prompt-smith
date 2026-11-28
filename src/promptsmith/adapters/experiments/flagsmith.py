@@ -1,4 +1,4 @@
-"""Flagsmith Experimentation sink. Requires ``promptsmith[flagsmith]`` (flagsmith>=6.3).
+"""Flagsmith Experimentation sink. Requires ``promptsmith[flagsmith]`` (flagsmith>=6.7.0).
 
 Exposure: ``get_experiment_flag`` evaluates the agent's flag for the caller and records the exposure when
 the caller is enrolled in a running experiment (it records nothing otherwise). Conversion: ``track_event``.

@@ -1,5 +1,9 @@
 """Experiment events: an exposure when a call is first served a version, a conversion when its outcome is known."""
 
+import pytest
+
+from promptsmith.bootstrap import build_experiments
+from promptsmith.config import Settings
 from promptsmith.core.evaluation import CallEvaluator, EndedCall, EvalConfig, Threshold, TurnData
 from promptsmith.core.experiments import CALL_FAILED, CALL_PASSED, NoExperiments
 from promptsmith.core.models import CallContext, PromptVariant
@@ -91,3 +95,19 @@ async def test_conversion_is_sent_per_ended_call_under_the_same_identity():
         (CALL_PASSED, "caller-7", {"flag": "agent_demo", "version": "v1", "call_id": "a"}),
         (CALL_FAILED, "b", {"flag": "agent_demo", "version": "v2", "call_id": "b"}),
     ]
+
+
+def test_experiments_are_off_unless_enabled():
+    assert isinstance(build_experiments(Settings(_env_file=None, flag_provider="none")), NoExperiments)
+
+
+def test_enabling_experiments_without_a_flagsmith_server_key_is_refused_at_startup():
+    with pytest.raises(ValueError, match="PROMPTSMITH_FLAGSMITH_ENVIRONMENT_KEY"):
+        build_experiments(Settings(_env_file=None, flag_provider="flagsmith", experiments=True))
+
+
+def test_the_flagsmith_sink_needs_a_server_side_key():
+    from promptsmith.adapters.experiments.flagsmith import FlagsmithExperiments
+
+    with pytest.raises(ValueError, match="server-side"):
+        FlagsmithExperiments(environment_key="client-key", api_url="http://x/api/v1/", events_url="http://x/api/")

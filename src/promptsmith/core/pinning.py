@@ -9,8 +9,9 @@ import time
 from collections import OrderedDict
 from dataclasses import replace
 
+from promptsmith.core.experiments import NoExperiments
 from promptsmith.core.models import CallContext, PromptVariant, Resolution
-from promptsmith.core.ports import CallStore
+from promptsmith.core.ports import CallStore, ExperimentSink
 from promptsmith.core.resolver import VariantResolver
 
 log = logging.getLogger(__name__)
@@ -24,10 +25,12 @@ class PinningResolver:
         *,
         cache_size: int = 50_000,
         store_timeout_s: float = 0.2,
+        experiments: ExperimentSink | None = None,
     ):
         """Without a store (no database configured) every turn is resolved fresh."""
         self._resolver = resolver
         self._store = store
+        self._experiments = experiments or NoExperiments()
         self._cache: OrderedDict[str, PromptVariant] = OrderedDict()
         self._cache_size = cache_size
         self._timeout = store_timeout_s
@@ -56,6 +59,8 @@ class PinningResolver:
         if len(self._cache) > self._cache_size:
             self._cache.popitem(last=False)
         if pinned == fresh.variant:  # this turn started the call
+            if identity := context.targeting_key:  # the caller was just served this version: an experiment exposure
+                self._experiments.expose(fresh.flag_key, identity)
             return replace(fresh, eval_us=(time.perf_counter_ns() - start) // 1000)
         return self._pinned(context, pinned, start)  # another replica pinned it first
 

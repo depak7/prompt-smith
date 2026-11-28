@@ -180,6 +180,23 @@ curl -X POST $GW/admin/agents/billing/rollout -H "$AUTH" -d '{"version": "v2"}'
 curl -X PUT  $GW/admin/agents/billing/labels/vip -H "$AUTH" -d '{"version": "v2"}'
 ```
 
+## Experiments
+
+PromptSmith can report to Flagsmith Experimentation, so Flagsmith's statistics (not a spreadsheet) say which prompt version, or model, wins.
+
+- **Exposure:** when a call is first served a version, the caller is reported to Flagsmith (`get_experiment_flag`).
+- **Conversion:** when the call has been scored, `call_passed` or `call_failed` is sent (`track_event`). A call passes when every check passes.
+- **Identity:** both events use the caller ID (`X-User-Id`) when the bot sends one, otherwise the call ID (`X-Call-Id`), so Flagsmith can join them. A call keeps its version for its whole length.
+
+To run one:
+
+1. Run Flagsmith with Experimentation enabled and a warehouse (the compose file sets `EXPERIMENTATION_ENABLED` and uses the Flagsmith database).
+2. In Flagsmith, create a `call_passed` metric and an experiment on the agent's flag (`agent_<name>`). The experiment must list every variation of the flag.
+3. Set `PROMPTSMITH_EXPERIMENTS=true` and a server-side key in `PROMPTSMITH_FLAGSMITH_ENVIRONMENT_KEY`.
+4. Send traffic. `scripts/simulate_calls.py --url http://localhost:8080/agents/<agent>/v1 --calls 140` sends scripted calls with their own caller IDs.
+
+Flagsmith shows no win probability until each variation has at least 50 identities, so run enough calls before reading the result. Install the extra with `uv sync --extra flagsmith`.
+
 ## Configuration
 
 All settings are environment variables with the `PROMPTSMITH_` prefix (see `src/promptsmith/config.py`).
@@ -189,6 +206,7 @@ All settings are environment variables with the `PROMPTSMITH_` prefix (see `src/
 | `UPSTREAM_BASE_URL`, `UPSTREAM_API_KEY` | OpenAI, none | LLM the gateway calls |
 | `FLAG_PROVIDER` | `flagsmith` | `none` serves the fallback prompt only |
 | `FLAGSMITH_API_URL`, `FLAGSMITH_ENVIRONMENT_KEY` | | Server-side key (`ser.…`) for in-process evaluation |
+| `EXPERIMENTS`, `FLAGSMITH_EVENTS_URL` | `false`, the API URL without `/v1/` | Report exposures and `call_passed` / `call_failed` to Flagsmith Experimentation (see Experiments) |
 | `FALLBACK_VARIANT` | `{"version":"fallback"}` | Served when prompts are unavailable |
 | `DATABASE_URL` | none | Postgres; enables pinning, checks, rollouts, the dashboard's data |
 | `CONTROL_PLANE` + `FLAGSMITH_ADMIN_API_KEY`, `FLAGSMITH_PROJECT_ID`, `FLAGSMITH_ENVIRONMENT_CLIENT_KEY` | `none` | Lets PromptSmith manage agents and rollouts in Flagsmith |

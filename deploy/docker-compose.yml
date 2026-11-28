@@ -15,6 +15,7 @@ x-flagsmith-env: &flagsmith-env
   ENABLE_ADMIN_ACCESS_USER_PASS: "true"
   USE_POSTGRES_FOR_ANALYTICS: "true"
   TASK_RUN_METHOD: TASK_PROCESSOR
+  EXPERIMENTATION_ENABLED: "true"  # lets Flagsmith keep experiment events in its own Postgres
 
 services:
   postgres:

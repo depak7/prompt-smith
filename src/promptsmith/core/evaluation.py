@@ -15,7 +15,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
+from promptsmith.core.experiments import CALL_FAILED, CALL_PASSED, NoExperiments
 from promptsmith.core.models import PromptVariant
+from promptsmith.core.ports import ExperimentSink
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +88,7 @@ class EndedCall:
     flag_key: str
     variant: PromptVariant
     turns: Sequence[TurnData]
+    user_id: str | None = None  # the caller, when the bot sent one; experiments join on user_id or call_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,9 +206,13 @@ async def evaluate_call(call: EndedCall, config: EvalConfig, judge: Judge | None
 class CallEvaluator:
     """Background workers: evaluate calls as they end. Every replica can run them."""
 
-    def __init__(self, store: EvalStore, judge: Judge | None, *, workers: int = 4, grace_s: float = 5, idle_sleep_s: float = 2):
+    def __init__(
+        self, store: EvalStore, judge: Judge | None, *, workers: int = 4, grace_s: float = 5, idle_sleep_s: float = 2,
+        experiments: ExperimentSink | None = None,
+    ):
         self._store, self._judge = store, judge
         self._workers, self._grace, self._sleep = workers, grace_s, idle_sleep_s
+        self._experiments = experiments or NoExperiments()
         self._tasks: list[asyncio.Task] = []
 
     def start(self) -> None:
@@ -221,6 +228,12 @@ class CallEvaluator:
             return None
         evaluation = await evaluate_call(call, await self._store.get_eval_config(call.flag_key), self._judge)
         await self._store.save_evaluation(evaluation)
+        # Same identity as the exposure (targeting key: caller, else call), so the flag system can join them.
+        self._experiments.convert(
+            CALL_PASSED if evaluation.passed else CALL_FAILED,
+            call.user_id or call.call_id,
+            metadata={"flag": call.flag_key, "version": call.variant.version, "call_id": call.call_id},
+        )
         return evaluation
 
     async def _loop(self) -> None:

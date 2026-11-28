@@ -13,12 +13,13 @@ from promptsmith.adapters.signals.http_headers import HeaderSignals
 from promptsmith.config import Settings
 from promptsmith.core.agents import agent_from_flag
 from promptsmith.core.evaluation import CallEvaluator
+from promptsmith.core.experiments import NoExperiments
 from promptsmith.core.governance import Governor
 from promptsmith.core.judge import LLMJudge
 from promptsmith.core.models import CallContext, FlagResult, PromptVariant
 from promptsmith.core.pinning import PinningResolver
 from promptsmith.core.pipeline import ChatPipeline
-from promptsmith.core.ports import CallSignals, FlagEvaluator, LLMClient, TurnRecorder
+from promptsmith.core.ports import CallSignals, ExperimentSink, FlagEvaluator, LLMClient, TurnRecorder
 from promptsmith.core.registry import PromptRegistry
 from promptsmith.core.resolver import VariantResolver
 
@@ -51,6 +52,7 @@ class Container:
     call_evaluator: CallEvaluator | None = None
     judge_llm: LLMClient | None = None
     governor: Governor | None = None  # needs both store and registry
+    experiments: ExperimentSink | None = None  # None unless PROMPTSMITH_EXPERIMENTS=true
 
     async def start(self) -> None:
         if self.store:
@@ -71,6 +73,8 @@ class Container:
             await self.judge_llm.aclose()
         await self.llm.aclose()
         self.evaluator.close()
+        if self.experiments:
+            self.experiments.close()
         if self.registry:
             await self.registry.control_plane.aclose()
 
@@ -107,6 +111,20 @@ def build_registry(settings: Settings) -> PromptRegistry | None:
     return PromptRegistry(control_plane)
 
 
+def build_experiments(settings: Settings) -> ExperimentSink:
+    if not settings.experiments:
+        return NoExperiments()
+    if settings.flag_provider != "flagsmith" or not settings.flagsmith_environment_key:
+        raise ValueError("PROMPTSMITH_EXPERIMENTS=true needs flag_provider=flagsmith and PROMPTSMITH_FLAGSMITH_ENVIRONMENT_KEY")
+    from promptsmith.adapters.experiments.flagsmith import FlagsmithExperiments  # optional extra
+
+    # Self-hosted ("Flagsmith database" warehouse): SDKs send events to the API URL ending in /api/.
+    events_url = settings.flagsmith_events_url or settings.flagsmith_api_url.rstrip("/").removesuffix("/v1") + "/"
+    return FlagsmithExperiments(
+        environment_key=settings.flagsmith_environment_key, api_url=settings.flagsmith_api_url, events_url=events_url
+    )
+
+
 def build_container(
     settings: Settings,
     *,
@@ -115,13 +133,15 @@ def build_container(
     recorder: TurnRecorder | None = None,
     registry: PromptRegistry | None = None,
     store: PostgresStore | None = None,
+    experiments: ExperimentSink | None = None,
 ) -> Container:
     evaluator = evaluator or build_evaluator(settings)
+    experiments = experiments or build_experiments(settings)
     llm = llm or OpenAICompatLLM(settings.upstream_base_url, settings.upstream_api_key)
     if store is None and settings.database_url:
         store = PostgresStore(settings.database_url)
     resolver = PinningResolver(
-        VariantResolver(evaluator, PromptVariant.from_payload(settings.fallback_variant)), store
+        VariantResolver(evaluator, PromptVariant.from_payload(settings.fallback_variant)), store, experiments=experiments
     )
     pipeline = ChatPipeline(resolver, llm, recorder or store or LogRecorder())
 
@@ -133,7 +153,7 @@ def build_container(
                 settings.judge_base_url or settings.upstream_base_url, settings.judge_api_key or settings.upstream_api_key
             )
             judge = LLMJudge(judge_llm, settings.judge_model)
-        call_evaluator = CallEvaluator(store, judge, workers=settings.eval_workers)
+        call_evaluator = CallEvaluator(store, judge, workers=settings.eval_workers, experiments=experiments)
 
     registry = registry or build_registry(settings)
     governor = None
@@ -142,4 +162,5 @@ def build_container(
 
     return Container(
         settings, evaluator, llm, HeaderSignals(), pipeline, registry, store, call_evaluator, judge_llm, governor,
+        experiments if settings.experiments else None,
     )

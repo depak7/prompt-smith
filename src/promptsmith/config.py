@@ -26,6 +26,12 @@ class Settings(BaseSettings):
     flagsmith_api_url: str = "http://localhost:8000/api/v1/"
     flagsmith_environment_key: str | None = None  # server-side key: ser.…
 
+    # Flagsmith Experimentation: report exposures and call outcomes (call_passed / call_failed) so Flagsmith
+    # can show which prompt version wins. Needs flag_provider=flagsmith and a server-side key. Events go to the
+    # Flagsmith API ending in /api/ (self-hosted, "Flagsmith database" warehouse) or your own ingestion service.
+    experiments: bool = False
+    flagsmith_events_url: str | None = None  # default: flagsmith_api_url without the trailing /v1/
+
     # Prompt registry admin API. control_plane=flagsmith enables the /admin routes.
     control_plane: Literal["flagsmith", "none"] = "none"
     admin_api_key: str | None = None  # Bearer token for /admin routes

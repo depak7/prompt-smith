@@ -179,7 +179,7 @@ class PostgresStore:
                 ORDER BY ended_at LIMIT 1
                 FOR UPDATE SKIP LOCKED
             )
-            RETURNING call_id, flag_key, variant
+            RETURNING call_id, flag_key, variant, user_id
             """,
             grace_s,
         )
@@ -194,7 +194,7 @@ class PostgresStore:
         )
         return EndedCall(
             row["call_id"], row["flag_key"], PromptVariant.from_payload(json.loads(row["variant"])),
-            [TurnData(**dict(t)) for t in turns],
+            [TurnData(**dict(t)) for t in turns], row["user_id"],
         )
 
     async def get_eval_config(self, flag_key: str) -> EvalConfig:

@@ -91,6 +91,21 @@ class TurnRecorder(Protocol):
         ...
 
 
+class ExperimentSink(Protocol):
+    """Reports experiment events to the flag system so it can compare prompt versions:
+    an *exposure* when a caller is first served a version, a *conversion* when a call's
+    outcome is known. Both use the same identity (the caller ID, else the call ID), which
+    is what lets the flag system join them. Must not block and must never raise."""
+
+    def expose(self, flag_key: str, identity: str) -> None: ...
+
+    def convert(
+        self, event: str, identity: str, *, value: float | None = None, metadata: Mapping[str, Any] | None = None
+    ) -> None: ...
+
+    def close(self) -> None: ...
+
+
 class CallStore(Protocol):
     """Shared record of calls. Doubles as the pin store: a call's variant is fixed
     by whichever replica records the call first."""
